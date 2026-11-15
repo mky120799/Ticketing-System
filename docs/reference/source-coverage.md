@@ -48,7 +48,19 @@ The completeness check: every source area mapped to the topic folder that explai
 | [`email/contact-resolver.ts`](../../apps/api/src/email/contact-resolver.ts) | [Communications → contact resolution](../communications/delivery-and-receipts.md#2-contact-resolution-no-contact-data-stored) |
 | [`migrations/`](../../apps/api/migrations/) | [Database → migrations](../database/migrations-and-roles.md), [Tickets → data model](../tickets/data-model.md) |
 | [`scripts/`](../../apps/api/scripts/) | archive/keys: [Audit](../audit/integrity-and-anchors.md); migrate: [Database](../database/migrations-and-roles.md); event catalogue: [Outbox](../outbox/event-catalogue.md); simulate intake: [Intake](../intake/channel-intake.md) |
-| [`infra/postgres/roles.sql`](../../infra/postgres/roles.sql) | [Database → roles](../database/migrations-and-roles.md#5-roles-owner-app-reporting), [Audit → database protection](../audit/database-protection.md) |
+| [`infra/postgres/roles.sql`](../../infra/postgres/roles.sql) | [Database → roles](../database/migrations-and-roles.md#5-roles-owner-app-reporting), [Audit → database protection](../audit/database-protection.md), [Deployment → ordering trap](../deployment/database-in-deployment.md#finding-run-rolessql-after-the-migrations-or-again-after-them) |
+
+## Deployment and infrastructure
+
+| Source | Topic |
+|---|---|
+| [`apps/api/Dockerfile`](../../apps/api/Dockerfile), [`apps/web/Dockerfile`](../../apps/web/Dockerfile), [`apps/portal/Dockerfile`](../../apps/portal/Dockerfile), [`.dockerignore`](../../.dockerignore) | [Deployment → container images](../deployment/container-images.md) |
+| [`apps/web/nginx/`](../../apps/web/nginx/), [`apps/portal/nginx/`](../../apps/portal/nginx/) | [Deployment → frontend containers and nginx](../deployment/frontend-containers-and-nginx.md) |
+| [`docker-compose.yml`](../../docker-compose.yml), [`stack.sh`](../../stack.sh), [`infra/keycloak/`](../../infra/keycloak/), [`infra/seaweedfs/`](../../infra/seaweedfs/) | [Deployment → local stack](../deployment/local-stack-compose.md) |
+| [`.env.example`](../../.env.example), [`apps/api/.env.example`](../../apps/api/.env.example) | [Deployment → configuration and secrets](../deployment/configuration-and-secrets.md) |
+| [`deploy/helm/bank-case/`](../../deploy/helm/bank-case/) | [Deployment → Helm chart](../deployment/helm-chart.md), [runtime](../deployment/kubernetes-runtime.md), [network and edge](../deployment/network-and-edge.md) |
+| [`deploy/monitoring/alert-rules.yaml`](../../deploy/monitoring/alert-rules.yaml) | [Observability](../observability/README.md), [Deployment → Helm chart](../deployment/helm-chart.md#56-serviceaccountyaml-servicemonitoryaml-prometheusruleyaml) |
+| [`.github/workflows/`](../../.github/workflows/), [`.github/dependabot.yml`](../../.github/dependabot.yml) | [Deployment → CI/CD](../deployment/ci-cd.md) |
 
 ## Staff console (`apps/web`)
 

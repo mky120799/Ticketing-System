@@ -179,6 +179,8 @@ UPDATE tickets SET priority='high' WHERE ...;      → UPDATE 1             (nor
 
 Note the layering: privileges refuse the UPDATE *before* the trigger is even reached, and the trigger would refuse it anyway. Two independent controls.
 
+> **Order matters.** That lab applied `roles.sql` to a database whose tables already existed. On a brand-new database, running it *before* the first migration skips the audit `REVOKE` (the tables don't exist yet), and the default privileges then grant `case_app` UPDATE and DELETE on the audit tables when migrations create them. Run it again after migrating. Measured in [Deployment → database in deployment](../deployment/database-in-deployment.md#finding-run-rolessql-after-the-migrations-or-again-after-them).
+
 ### The startup self-check
 
 `DatabaseGuardService` asks PostgreSQL, at startup, what the current account could do ([database-guard.service.ts#L7-L15](../../apps/api/src/database/database-guard.service.ts#L7-L15)):

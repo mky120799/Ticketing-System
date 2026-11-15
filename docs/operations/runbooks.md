@@ -66,7 +66,7 @@ Staff and customers cannot sign in; existing sessions continue until token expir
 
 ## Routine procedures
 - **Rotate secrets:** update the vault entries and restart pods (secrets are read at start-up). Rotating the audit signing key: publish the new public key to verifiers; anchors signed with the old key stay valid for their sequence range.
-- **Archive old audit events:** see `deployment.md`; run as the owner account, store files in write-once storage.
+- **Archive old audit events:** see [deployment runbook → audit operations](../deployment/production-runbook.md#audit-operations-after-go-live); run as the owner account, store files in write-once storage.
 - **Enable retention de-identification:** only after the bank approves schedules; set `RETENTION_ENFORCEMENT_ENABLED=true`; first run on the staging copy. De-identification cannot be undone.
 - **Add a bank holiday / change a regulatory profile / edit a workflow:** Administration screens; every change is audited with the previous value.
 - **Upgrade:** `helm upgrade`; the migration job runs first and a failure blocks the rollout; rolling updates keep full capacity. Roll back with `helm rollback` (migrations are additive, so the previous version keeps working).

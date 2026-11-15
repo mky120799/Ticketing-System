@@ -1,6 +1,6 @@
 # Operations documentation
 
-- [Deployment](deployment.md)
+- [Deployment](../deployment/README.md): moved to its own topic folder (images, compose, configuration, Helm, Kubernetes runtime, network, CI/CD, install runbook, troubleshooting, labs)
 - [Disaster recovery](disaster-recovery.md)
 - [Runbooks](runbooks.md)
 - [Capacity](capacity.md)

@@ -2,7 +2,7 @@
 
 What the platform has today, and what must still be done before it runs a real bank's cases. Written for a decision-maker: it separates what is **required** from what is **recommended** or **optional**, so nothing blocking is hidden and nothing optional blocks go-live.
 
-Last updated 2026-10-03. Progress is marked inline with ✅. Companion documents: [`project-status.md`](../project/project-status.md) (feature list), [`security-pack.md`](../security/security-pack.md) (threat model and control mapping), [`deployment.md`](deployment.md), [`bank-onboarding.md`](../product/bank-onboarding.md), [`implementation-log.md`](../project/implementation-log.md) (how each feature was built).
+Last updated 2026-10-03. Progress is marked inline with ✅. Companion documents: [`project-status.md`](../project/project-status.md) (feature list), [`security-pack.md`](../security/security-pack.md) (threat model and control mapping), [`deployment/`](../deployment/README.md), [`bank-onboarding.md`](../product/bank-onboarding.md), [`implementation-log.md`](../project/implementation-log.md) (how each feature was built).
 
 ## How to read this
 

@@ -40,6 +40,7 @@ Boundary/entry point → identity and input → service decision (policy, rules)
 | Dashboard | "Every aggregate uses the same scope parameters; `COUNT FILTER` and `generate_series`; numbers only." | [dashboard/interview-qa.md](../dashboard/interview-qa.md) |
 | Directory | "Immutable subject IDs in records, names in a scoped directory refreshed best-effort, batched lookups." | [directory/interview-qa.md](../directory/interview-qa.md) |
 | Database | "Bounded pool with timeouts, a transaction helper, the same-client rule, READ COMMITTED plus the right lock per problem, constraints as the last line of defence, indexes designed from queries." | [database/interview-qa.md](../database/interview-qa.md) · [locking catalogue](../database/locking-and-concurrency.md) |
+| Deployment | "Three hardened images plus PostgreSQL; Compose with profiles locally; a Helm chart with a migration hook, a one-host ingress, HPA, PDB and default-deny networking; settings as values plus one external Secret, frontends configured by a generated `config.js`; fail-closed guards on unsafe settings and on an over-privileged DB account; replicas are safe because coordination lives in PostgreSQL." | [deployment/interview-qa.md](../deployment/interview-qa.md) |
 | API bootstrap | "Safety check first; Fastify with redacted logs; Helmet, rate limit, ALS, strict CORS, whitelist validation; global denied-audit interceptor." | [api-bootstrap/interview-qa.md](../api-bootstrap/interview-qa.md) |
 | Observability | "A route-template-labelled HTTP interceptor; business gauges at scrape time; a token-protected scrape; live vs ready vs safety." | [observability/README.md](../observability/README.md) |
 | Cache | "Optional, lazy, TTL-bound, fail-open Redis; never authoritative." | [cache/README.md](../cache/README.md) |
@@ -61,6 +62,8 @@ Say them before you're asked, using the pattern *current guarantee → gap → f
 | 6 | Single audit chain lock limits audited write throughput | Per-entity chains or Merkle batches | [audit](../audit/interview-qa.md#4-honest-limitations) |
 | 7 | Business SLA pause shifts by wall-clock time | Recompute remaining business minutes | [SLA](../sla/how-it-works.md#3-pause-and-resume) |
 | 8 | Raw DB errors (bad UUID, unique races) surface as 500 | SQLSTATE-aware exception filter, `ParseUUIDPipe` | [request lifecycle](../api-bootstrap/request-lifecycle.md#4-errors) |
+| 9 | The API ignores SIGTERM (Node as PID 1, no shutdown hooks): every pod replacement waits 30 s, then SIGKILL | `app.enableShutdownHooks()`, end SSE streams, `preStop` sleep | [deployment](../deployment/kubernetes-runtime.md#5-graceful-shutdown-the-finding) |
+| 10 | A database restart crashes the API (pool has no `error` listener) | `pool.on('error', ...)` | [deployment](../deployment/topology.md#finding-a-database-restart-crashes-the-api) |
 
 ---
 

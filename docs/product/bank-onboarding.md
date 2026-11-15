@@ -2,7 +2,7 @@
 
 The product is deployed single-tenant per bank. Onboarding is configuration, not code. Work through these in order; each step names where it is configured.
 
-1. **Identity**: agree the claim contract (`docs/operations/deployment.md`), register the web client (code + PKCE), create service clients for the scanner, reconciler, notification provider and intake gateway. Map the bank's groups to the platform roles.
+1. **Identity**: agree the claim contract ([deployment runbook → step 3](../deployment/production-runbook.md#step-3-configure-the-identity-provider)), register the web client (code + PKCE), create service clients for the scanner, reconciler, notification provider and intake gateway. Map the bank's groups to the platform roles.
 2. **Legal entities and countries**: every user and queue carries `legal_entity` and `country`; data never crosses them. Decide the values.
 3. **Queues and categories** (Administration or `/v1/configuration/queues`, `/categories`): departments, queues, and which category routes where.
 4. **SLA policies** (`/v1/configuration/sla/...`): first-response and resolution minutes per priority.

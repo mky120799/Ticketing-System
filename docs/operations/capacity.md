@@ -27,7 +27,7 @@ Audit events are written one at a time (a single database lock keeps the hash ch
 | One ticket row (including indexes) | ~0.7 KB; add status history, references, notes and outbox rows: plan ~5-8 KB per ticket excluding attachments |
 | Attachments | stored in object storage; up to 25 MB each |
 
-Example: 200,000 cases a year at ~40 audit events per case is ~8 million events, about **7 GB a year** of audit data and roughly **1.5 GB** of case data. List-view auditing is the main contributor to audit volume; it records one event per list request, not per ticket. Archive old audit events with the verified archive procedure (`deployment.md`) rather than letting the live table grow without bound.
+Example: 200,000 cases a year at ~40 audit events per case is ~8 million events, about **7 GB a year** of audit data and roughly **1.5 GB** of case data. List-view auditing is the main contributor to audit volume; it records one event per list request, not per ticket. Archive old audit events with the verified archive procedure ([deployment runbook → audit operations](../deployment/production-runbook.md#audit-operations-after-go-live)) rather than letting the live table grow without bound.
 
 ## Sizing guidance
 

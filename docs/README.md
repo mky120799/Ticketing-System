@@ -79,6 +79,7 @@ flowchart TB
 |---|---|
 | [API bootstrap](api-bootstrap/README.md) | `main.ts`, the module graph, the request pipeline, validation, errors |
 | [Database](database/README.md) | A full PostgreSQL course on this codebase: modelling, constraints, indexes and query plans, SQL patterns, transactions, the pool, MVCC and isolation, the **locking and concurrency catalogue**, migrations and roles, production operations, 16 hands-on labs |
+| [Deployment](deployment/README.md) | A full deployment course: the Dockerfiles line by line, runtime `config.js` and nginx, the Compose stack, configuration and secrets, migrations and database accounts, the Helm chart, probes/rollouts/autoscaling/shutdown, ingress, SSE, NetworkPolicy and CORS, CI/CD, a production install runbook, troubleshooting, 10 labs (8 verified on Docker) |
 | [Cache](cache/README.md) | Optional fail-open Redis |
 | [Observability](observability/README.md) | Prometheus metrics, health and readiness, logs, correlation IDs, alerts |
 | [Frontend architecture](frontend-architecture/README.md) | App shell, routing, API client, TanStack Query patterns, UI conventions |
@@ -94,7 +95,7 @@ flowchart TB
 | [Learn NestJS](learn-nestjs/README.md) | A 10-lesson NestJS course built on this code |
 | [Architecture](architecture/README.md) | System architecture, boundaries, decisions |
 | [Security](security/README.md) | Security pack (threat model, APRA CPS 234, Privacy Act mapping) |
-| [Operations](operations/README.md) | Deployment, runbooks, disaster recovery, capacity, production readiness |
+| [Operations](operations/README.md) | Runbooks, disaster recovery, capacity, production readiness (deployment has its own [topic folder](deployment/README.md)) |
 | [Product](product/README.md) | User guide, bank onboarding |
 | [Project](project/README.md) | First increment, implementation log, status |
 
