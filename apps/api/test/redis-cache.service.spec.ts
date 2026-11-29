@@ -39,6 +39,7 @@ describe('RedisCacheService', () => {
 
     await expect(cache.getJson('missing')).resolves.toBeNull();
     await expect(cache.setJson('key', { safe: true }, 30)).resolves.toBeUndefined();
+    await expect(cache.setJson('bad-ttl', {}, Number.NaN)).rejects.toThrow(RangeError);
     await expect(cache.getOrSetJson('computed', 30, async () => [{ ok: true }])).resolves.toEqual([{ ok: true }]);
     await expect(cache.delete('key')).resolves.toBeUndefined();
     await expect(cache.onModuleDestroy()).resolves.toBeUndefined();

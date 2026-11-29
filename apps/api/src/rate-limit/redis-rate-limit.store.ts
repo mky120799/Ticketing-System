@@ -80,7 +80,8 @@ export class RedisRateLimitStore {
       url: process.env.REDIS_URL,
       socket: { connectTimeout: 1000, reconnectStrategy: false },
     });
-    RedisRateLimitStore.client.on('error', () => undefined);
+    if (RedisRateLimitStore.client.listenerCount('error') === 0)
+      RedisRateLimitStore.client.on('error', () => undefined);
     if (RedisRateLimitStore.client.isReady) return RedisRateLimitStore.client;
     RedisRateLimitStore.connecting ??= RedisRateLimitStore.client.connect().then(() => undefined).finally(() => {
       RedisRateLimitStore.connecting = null;

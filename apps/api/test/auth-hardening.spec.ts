@@ -38,6 +38,10 @@ describe('authentication hardening', () => {
     await expect(run(await token({ azp: 'bank-case-web' }))).resolves.toMatchObject({ roles: ['case-agent'] });
   });
 
+  it('does not treat a token with mixed human and service roles as a service identity', async () => {
+    await expect(run(await token({ roles: ['supervisor', 'attachment-scanner'] }))).resolves.toMatchObject({ serviceIdentity: false });
+  });
+
   it('refuses revoked tokens when introspection is configured, and fails closed if the lookup breaks', async () => {
     process.env.AUTH_INTROSPECTION_URL = `${base}/introspect`; process.env.AUTH_INTROSPECTION_CACHE_SECONDS = '0';
     await expect(run(await token())).resolves.toBeDefined();
@@ -67,6 +71,10 @@ describe('authentication hardening', () => {
       process.env.STEP_UP_MAX_AGE_SECONDS = '300'; process.env.STEP_UP_ACR_VALUES = 'mfa,2';
       expect(() => assertStepUp(user({ acr: 'mfa', authTime: 1 }), 'x')).not.toThrow();
       expect(() => assertStepUp(user({ acr: '1', authTime: 1 }), 'x')).toThrow(ForbiddenException);
+    });
+    it('does not accept a future authentication timestamp as recent', () => {
+      process.env.STEP_UP_MAX_AGE_SECONDS = '300';
+      expect(() => assertStepUp(user({ authTime: Math.floor(Date.now() / 1000) + 3600 }), 'x')).toThrow(ForbiddenException);
     });
     it('exempts automated service identities and uses a machine-readable code', () => {
       process.env.STEP_UP_MAX_AGE_SECONDS = '300';
