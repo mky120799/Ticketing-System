@@ -283,11 +283,11 @@ Re-import the realm to pick these up (remove the Keycloak container volume or re
 
 ## 6. Platform hardening (security headers, rate limiting, request limits)
 
-**What was added.** In `apps/api/src/main.ts`: `@fastify/helmet` with a deny-everything Content-Security-Policy (the API only returns JSON), HSTS for a year, `no-referrer` and `frame-ancestors 'none'`; `@fastify/rate-limit` (default 600 requests/minute per client, `RATE_LIMIT_PER_MINUTE`) with health probes and the SSE stream exempt; a 1 MiB body cap (`MAX_BODY_BYTES`); log redaction of the `Authorization` and `Cookie` headers; and `TRUST_PROXY=true` so rate limiting keys on the real client address when running behind the bank's gateway.
+**What was added.** In `apps/api/src/main.ts`: `@fastify/helmet` with a deny-everything Content-Security-Policy (the API only returns JSON), HSTS for a year, `no-referrer` and `frame-ancestors 'none'`; `@fastify/rate-limit` (default 600 requests/minute per client, `RATE_LIMIT_PER_MINUTE`) with health probes and the SSE stream exempt; a 1 MiB body cap (`MAX_BODY_BYTES`); log redaction of the `Authorization` and `Cookie` headers; and `TRUST_PROXY=true` so rate limiting keys on the real client address when running behind the bank's gateway. When `REDIS_URL` is configured, the limiter uses `RedisRateLimitStore` for shared counters, with a separate key namespace and `skipOnError` fail-open behavior; without Redis it uses the local store.
 
 **Why.** Banks' penetration tests check these first, and they are cheap to get right. The defaults are conservative, and every one is an environment variable so a bank's gateway team can tune them without a rebuild.
 
-**Limits.** Rate limiting is per instance (in-memory). A cluster-wide limit belongs at the bank's API gateway or needs a shared store; the app limit is a backstop, not the primary control.
+**Limits.** Without `REDIS_URL`, rate limiting is per instance (in-memory). With Redis, counters are shared across API instances, but the limiter still fails open if Redis is unavailable. A gateway-level limit remains the bank's outer control; the app limiter is a backstop, not the only DoS control.
 
 ---
 
@@ -551,7 +551,7 @@ Compose service `portal` on port 5174, Keycloak imports the customer realm autom
 ### Known limits
 - No customer attachments yet; no identity verification of the customer (the bank's process); no customer-facing notifications by email on portal tickets beyond what staff send.
 - The portal user must already exist in the customer IdP; self-registration is deliberately off.
-- Rate limits are per customer account and per server instance.
+- Portal request, message and upload limits use atomic Redis sliding-window counters when configured, with PostgreSQL fallback; the global API limiter uses its separate shared Redis counters when configured and otherwise remains per server instance.
 
 **Interview summary.** "The portal is a thin, separately authenticated front end over the same intake path as every other channel. Customer and staff identities use different issuers and audiences, so a token for one can't be used on the other. Every portal query is keyed by the customer's own identity, returns 404 for anything else, and exposes a deliberately narrow view of the case. Replies reuse the same service as email, so the behaviour and the audit trail match."
 
@@ -568,8 +568,8 @@ Everything here is configuration-driven so development stays simple and producti
 |---|---|---|
 | **Pinned signing algorithms** | Only RS256, ES256 and PS256 are accepted on both the staff and customer guards; symmetric (HS256) tokens signed with any shared secret are rejected (tested). | always on |
 | **Authorized-party check** | The token's `azp`/`client_id` must be one of the applications we expect, so a token minted for another app that happens to share the audience is refused. | `AUTH_ALLOWED_CLIENTS` |
-| **Revocation (introspection)** | The API asks the IdP whether the token is still active (RFC 7662), caching the answer for a few seconds. If the user is disabled or the session ended, the token stops working within that window even though it has not expired. If the lookup fails, requests are refused (fail-closed) unless explicitly set to fail open. Verified live: after ending a user's session in Keycloak, the old token went from 200 to 401 within the cache window, while a new login worked. | `AUTH_INTROSPECTION_*` |
-| **Central entitlements** | Optionally the bank's entitlement service decides roles, queues, branch, department, entity and country, falling back to token claims for anything it omits. A change there applies within a minute instead of at next login; a user the service doesn't know gets no access. | `ENTITLEMENT_URL` |
+| **Revocation (introspection)** | The API asks the IdP whether the token is still active (RFC 7662), caching the answer locally and in shared Redis when configured. If the user is disabled or the session ended, the token stops working within that window even though it has not expired. Redis loss falls through to the IdP; if the lookup fails, requests are refused (fail-closed) unless explicitly set to fail open. | `AUTH_INTROSPECTION_*`, `REDIS_URL` |
+| **Central entitlements** | Optionally the bank's entitlement service decides roles, queues, branch, department, entity and country, falling back to token claims for anything it omits. Results are cached locally and in shared Redis when configured; a change applies within a minute instead of at next login, and a user the service doesn't know gets no access. | `ENTITLEMENT_URL`, `REDIS_URL` |
 | **Step-up authentication** | Revealing references, approving or rejecting, legal-hold changes, subject-access export, complaints-register export and audit export require a login within `STEP_UP_MAX_AGE_SECONDS` (from the `auth_time` claim) and/or an accepted `acr` level. Failure returns `403` with code `step_up_required`; the console shows "Sign in again", which asks the IdP for a fresh login (`max_age=0`). Service identities are exempt. | `STEP_UP_*` |
 | **Silent token renewal** | The staff console and portal renew tokens in the background and update the live stream, so people are not logged out mid-shift; a session the IdP ends signs the user out. | on |
 
@@ -577,7 +577,7 @@ Everything here is configuration-driven so development stays simple and producti
 
 **Not code, but required.** Signed-JWT or mTLS client authentication for service identities, MFA and conditional access, idle timeout and concurrent-session limits are configured at the bank's identity provider; the API validates whatever tokens result. The development realm and its demo logins must never reach a shared environment.
 
-**Known limits.** A backend-for-frontend with HTTP-only cookies would reduce token exposure in the browser further than session storage; it is a larger change and optional. Introspection adds a call per token per cache window, so keep the cache short but non-zero.
+**Known limits.** A backend-for-frontend with HTTP-only cookies would reduce token exposure in the browser further than session storage; it is a larger change and optional. Shared Redis reduces duplicate IdP/entitlement calls across replicas but does not make revocation instantaneous; keep TTLs short and use an explicit invalidation event if the bank requires immediate action.
 
 **Interview summary.** "I hardened authentication in layers that each fail safe: pinned algorithms, an allow-list of client applications, optional revocation checks against the IdP, optional central entitlements, and step-up on the few actions that reveal or export data. I proved revocation against a real Keycloak and found along the way that issuer consistency depends on the IdP's public hostname."
 

@@ -16,7 +16,7 @@ The compose stack is the **production images** running with **development settin
 | Service | Image | Host port → container | Profile | Healthcheck | Role |
 |---|---|---|---|---|---|
 | `postgres` | `postgres:16-alpine` | 5433 → 5432 | (always) | `pg_isready` | Database |
-| `redis` | `redis:7-alpine` | 6379 → 6379 | (always) | `redis-cli ping` | Optional cache |
+| `redis` | `redis:7-alpine` | 6379 → 6379 | (always) | `redis-cli ping` | Optional cache and shared rate-limit counters |
 | `keycloak` | `quay.io/keycloak/keycloak:26.0` | 8080 → 8080 | (always) | none | Identity provider (staff and customer realms) |
 | `redpanda` | Redpanda v24.2.7 | 19092 → 19092 | `kafka`, `app` | `rpk cluster health` | Kafka-compatible event bus |
 | `objectstore` | SeaweedFS | 8333 → 8333 | `storage`, `app` | `wget` cluster status | S3-compatible storage |
@@ -154,7 +154,7 @@ There is **no `restart:` policy** on `api`. Combined with the [pool error findin
 | Tickets, audit trail, everything in Postgres | named volume `postgres_data` | kept | kept | **deleted** |
 | Uploaded files | named volume `objectstore_data` | kept | kept | **deleted** |
 | Keycloak users, sessions, **OTP/MFA you set up** | inside the Keycloak container (dev mode, embedded database) | kept | **lost**: users are re-imported with **new IDs** | lost |
-| Redis cache | container memory | kept (paused) | lost (harmless) | lost |
+| Redis cache and rate-limit counters | container memory | kept (paused) | lost (harmless; cache repopulates and counters reset) | lost |
 | Redpanda topics | inside the container | kept | lost | lost |
 
 The Keycloak row is the subtle one. `start-dev` keeps its data in the container's own filesystem, and `--import-realm` re-creates users from [infra/keycloak](../../infra/keycloak/) on a fresh container. New user IDs (the token `sub` claim) mean tickets assigned to the old IDs no longer match the "same" user. That's why [stack.sh#L79-L83](../../stack.sh#L79-L83) warns you to prefer `stop`.

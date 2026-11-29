@@ -67,7 +67,7 @@ At send time, [message-template.ts#L18-L23](../../apps/api/src/email/message-tem
 
 Seeded templates: `ticket_acknowledgement`, `resolution_notice`, `resolution_notice_portal`, `ticket_status_sms`, `portal_update`, `document_request_email`, `document_request_sms` ([migrations …07000](../../apps/api/migrations/1710000007000_communications.cjs), […22000](../../apps/api/migrations/1710000022000_notifications_and_email.cjs#L5-L8), […29000](../../apps/api/migrations/1710000029000_upload_links.cjs#L20-L23)).
 
-Template list for staff is cached in Redis for 30 s and deleted when an admin saves ([configuration.service.ts#L48-L56](../../apps/api/src/configuration/configuration.service.ts#L48-L56), [L133](../../apps/api/src/configuration/configuration.service.ts#L133)). See [Cache](../cache/README.md).
+The staff template metadata list is read through a 30-second Redis cache and invalidated after a successful administrator save ([configuration.service.ts](../../apps/api/src/configuration/configuration.service.ts)). The delivery path still loads the authoritative template row from PostgreSQL. See [Cache](../cache/README.md).
 
 ---
 

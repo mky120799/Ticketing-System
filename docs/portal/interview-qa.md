@@ -24,8 +24,8 @@
 **Q5. How is double submission prevented?**
 > The form keeps a submission key across retries; the portal turns it into an intake message ID, so the intake ledger returns the same ticket.
 
-**Q6. Why are rate limits in the database?**
-> They need to hold across instances and be per customer. The global Fastify rate limit is per IP and per instance.
+**Q6. How do portal rate limits work across instances?**
+> They need to hold across instances and be per customer. The portal-specific request, message and upload limits use atomic Redis sliding-window counters when configured, with PostgreSQL fallback when Redis is unavailable. The global Fastify rate limit is per IP and uses its separate shared Redis store when configured, with a per-instance fallback when it is not.
 
 **Q7. Why `Cache-Control: no-store`?**
 > Customer data shouldn't be cached by shared proxies or left in the browser's HTTP cache on a shared computer.

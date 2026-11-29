@@ -61,7 +61,7 @@ flowchart TB
 
 ## The 30-second interview answer
 
-> The staff console uses OpenID Connect Authorization Code with PKCE, so it never handles a password. It keeps the token in tab-scoped sessionStorage and sends it only as a Bearer header. On the API, a NestJS `AuthGuard` verifies the JWT signature against the identity provider's JWKS with an asymmetric algorithm allow-list, checks issuer, audience and expiry, can also check revocation and live entitlements, and turns the allow-listed claims into a typed `UserContext`. Authorization happens later in `PolicyService`, which combines a role-to-permission map with the ticket's legal entity, country, queue, branch, ownership and sensitivity. Sensitive actions add step-up and maker-checker. The frontend's role checks only hide buttons; the API decides everything.
+> The staff console uses OpenID Connect Authorization Code with PKCE, so it never handles a password. It keeps the token in tab-scoped sessionStorage and sends it only as a Bearer header. On the API, a NestJS `AuthGuard` verifies the JWT signature against the identity provider's JWKS with an asymmetric algorithm allow-list, checks issuer, audience and expiry, can also check revocation and live entitlements using short-lived local/Redis caches, and turns the allow-listed claims into a typed `UserContext`. Authorization happens later in `PolicyService`, which combines a role-to-permission map with the ticket's legal entity, country, queue, branch, ownership and sensitivity. Sensitive actions add step-up and maker-checker. The frontend's role checks only hide buttons; the API decides everything.
 
 ## Related topics
 

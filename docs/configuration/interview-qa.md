@@ -5,7 +5,7 @@
 ---
 
 ## 30 seconds
-> Configuration is domain data edited by administrators who can't see cases. Every write checks permission, key format, references and jurisdiction, records the previous row in the audit trail, upserts and publishes an event in one transaction. Consumers re-validate configuration at use time, and a short Redis cache for templates is invalidated on save.
+> Configuration is domain data edited by administrators who can't see cases. Every write checks permission, key format, references and jurisdiction, records the previous row in the audit trail, upserts and publishes an event in one transaction. Consumers re-validate configuration at use time. Optional 30-second Redis read-through caches cover configuration/compliance read models; writes invalidate the affected keys, including both old and new scope keys when a queue or category moves.
 
 ## Questions
 

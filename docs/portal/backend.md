@@ -60,7 +60,7 @@ WHERE t.id = $1 AND r.opaque_reference = $2          -- PORTAL-<my subject>
 
 [create, L23-L34](../../apps/api/src/portal/portal.service.ts#L23-L34):
 
-1. **Rate limit:** count the customer's portal tickets in the last hour; at `PORTAL_MAX_REQUESTS_PER_HOUR` (10) or more → 429.
+1. **Rate limit:** atomically consume the customer's one-hour sliding-window Redis counter when Redis is configured; if Redis is absent or unavailable, count the customer's portal tickets in PostgreSQL. At `PORTAL_MAX_REQUESTS_PER_HOUR` (10) or more → 429.
 2. Call `IntakeService.create` as `system:portal` (role `intake-gateway`) with:
    - `messageId = "PORTAL-<subject>:<idempotencyKey>"`, so the customer's retry with the same key returns the same ticket;
    - `senderReference = PORTAL-<subject>`;
@@ -87,7 +87,7 @@ WHERE t.id = $1 AND r.opaque_reference = $2          -- PORTAL-<my subject>
 
 ## 6. Replying
 
-[reply, L59-L64](../../apps/api/src/portal/portal.service.ts#L59-L64): ownership check → rate limit (`PORTAL_MAX_MESSAGES_PER_HOUR`, 30) → one transaction calling [CustomerReplyService.add](../intake/customer-replies.md).
+[reply, L59-L64](../../apps/api/src/portal/portal.service.ts#L59-L64): ownership check → one-hour sliding-window rate limit (`PORTAL_MAX_MESSAGES_PER_HOUR`, 30) through Redis when configured, PostgreSQL fallback otherwise → one transaction calling [CustomerReplyService.add](../intake/customer-replies.md).
 
 ## 7. Rate limits summary
 
@@ -99,7 +99,7 @@ WHERE t.id = $1 AND r.opaque_reference = $2          -- PORTAL-<my subject>
 | Documents per request | `PORTAL_MAX_ATTACHMENTS_PER_REQUEST` | 10 | [L63-L64](../../apps/api/src/portal/portal-attachments.service.ts#L63-L64) |
 | File size | `PORTAL_MAX_ATTACHMENT_BYTES` | 10 MiB | [L59](../../apps/api/src/portal/portal-attachments.service.ts#L59) |
 
-These are counted in the database, so they work across instances (unlike the in-memory global rate limiter).
+The request, message and portal-upload counters use Redis sliding windows when configured, so they work across instances without counting rows on every request. If Redis is absent or unavailable, the existing PostgreSQL counts remain the fallback. Per-request document counts and secure-link file counts stay in PostgreSQL because they are part of the authoritative attachment state.
 
 ## 8. Tests
 
@@ -107,6 +107,7 @@ These are counted in the database, so they work across instances (unlike the in-
 |---|---|
 | Customers raise and follow only their own requests; staff and customer identities stay apart | [portal.integration-spec.ts#L33](../../apps/api/test/portal.integration-spec.ts#L33) |
 | Correction request has its own clock and outcomes | [portal.integration-spec.ts#L146](../../apps/api/test/portal.integration-spec.ts#L146) |
+| Shared portal counters block and fall back to PostgreSQL | [redis-cache.service.spec.ts](../../apps/api/test/redis-cache.service.spec.ts) |
 | Customer signs in, raises a complaint, follows it and replies (real browser) | [e2e/tests/portal.spec.ts#L4](../../e2e/tests/portal.spec.ts#L4) |
 
 Next: [Frontend](frontend.md)

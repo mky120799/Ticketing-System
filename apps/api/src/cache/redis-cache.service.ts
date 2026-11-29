@@ -10,12 +10,35 @@ export interface RedisCacheStats {
   errors: number;
   writes: number;
   deletes: number;
+  rateLimitChecks: number;
+  rateLimitBlocks: number;
+}
+
+export interface RedisSlidingWindowResult {
+  allowed: boolean;
+  count: number;
 }
 
 const defaultKeyPrefix = `bank-case:${process.env.NODE_ENV ?? 'development'}`;
 const keyPrefix = (process.env.REDIS_KEY_PREFIX?.trim() || defaultKeyPrefix).replace(/:+$/, '');
 const connectTimeoutMs = Number(process.env.REDIS_CONNECT_TIMEOUT_MS ?? 1000);
 const retryDelayMs = Number(process.env.REDIS_RETRY_DELAY_MS ?? 5000);
+const SLIDING_WINDOW_LUA = `
+  local key = KEYS[1]
+  local now = tonumber(ARGV[1])
+  local windowMs = tonumber(ARGV[2])
+  local limit = tonumber(ARGV[3])
+  local member = ARGV[4]
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now - windowMs)
+  local count = redis.call('ZCARD', key)
+  if count >= limit then
+    redis.call('EXPIRE', key, math.ceil(windowMs / 1000))
+    return {0, count}
+  end
+  redis.call('ZADD', key, now, member)
+  redis.call('EXPIRE', key, math.ceil(windowMs / 1000))
+  return {1, count + 1}
+`;
 
 /**
  * Redis is deliberately a non-authoritative, fail-open cache. PostgreSQL remains
@@ -35,7 +58,7 @@ export class RedisCacheService implements OnModuleDestroy {
   private connecting: Promise<void> | null = null;
   private disabled = false;
   private retryAfter = 0;
-  private readonly stats = { hits: 0, misses: 0, errors: 0, writes: 0, deletes: 0 };
+  private readonly stats = { hits: 0, misses: 0, errors: 0, writes: 0, deletes: 0, rateLimitChecks: 0, rateLimitBlocks: 0 };
 
   constructor() {
     this.client?.on('error', () => this.markUnavailable());
@@ -103,6 +126,27 @@ export class RedisCacheService implements OnModuleDestroy {
       this.stats.deletes++;
     } catch {
       this.markUnavailable();
+    }
+  }
+
+  /** Atomically consumes one member of a sliding-window counter, or returns null when Redis is unavailable. */
+  async consumeSlidingWindow(key: string, limit: number, windowSeconds: number, member: string): Promise<RedisSlidingWindowResult | null> {
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Redis rate-limit limit must be a positive integer');
+    if (!Number.isInteger(windowSeconds) || windowSeconds < 1) throw new RangeError('Redis rate-limit window must be a positive integer');
+    if (!(await this.ready())) return null;
+    try {
+      const result = await this.client!.sendCommand([
+        'EVAL', SLIDING_WINDOW_LUA, '1', this.redisKey(key),
+        String(Date.now()), String(windowSeconds * 1000), String(limit), member,
+      ]) as Array<string | number>;
+      const allowed = Number(result[0]) === 1;
+      const count = Number(result[1]);
+      this.stats.rateLimitChecks++;
+      if (!allowed) this.stats.rateLimitBlocks++;
+      return { allowed, count };
+    } catch {
+      this.markUnavailable();
+      return null;
     }
   }
 

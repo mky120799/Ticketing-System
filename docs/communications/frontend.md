@@ -16,7 +16,7 @@
 | Blocked case | The form is replaced by a red alert ([L70-L71](../../apps/web/src/features/ticket/tabs/communications-tab.tsx#L70-L71)) |
 | After send | Toast: "Queued. A supervisor must approve it before it is sent." or "Communication queued" ([L29](../../apps/web/src/features/ticket/tabs/communications-tab.tsx#L29)), never "sent" |
 
-Templates come from `GET /configuration/communication-templates`, cached for 10 minutes on the client ([L21](../../apps/web/src/features/ticket/tabs/communications-tab.tsx#L21)) and 30 s in Redis on the server.
+Templates come from `GET /configuration/communication-templates`, cached for 10 minutes on the client ([L21](../../apps/web/src/features/ticket/tabs/communications-tab.tsx#L21)) and 30 seconds in Redis on the server. Redis is only a read optimization; communication creation re-checks the template in PostgreSQL.
 
 Both mutations use `useTicketMutation`, so the whole ticket is refetched after a send or decision and the new status appears. If the API says `step_up_required`, the shared banner appears ([auth/frontend-session.md](../auth/frontend-session.md#7-step-up-as-the-user-experiences-it)).
 

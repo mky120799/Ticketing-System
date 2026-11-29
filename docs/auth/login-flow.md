@@ -902,7 +902,7 @@ This prevents a valid token issued to an unexpected application from being accep
 
 ### Step 4: optional live revocation/introspection
 
-When `AUTH_INTROSPECTION_URL` is configured, the API asks the IdP whether the token is still active. In local Docker configuration:
+When `AUTH_INTROSPECTION_URL` is configured, the API asks the IdP whether the token is still active. The result is cached locally and in Redis when `REDIS_URL` is configured. In local Docker configuration:
 
 ```text
 AUTH_INTROSPECTION_CACHE_SECONDS=5
@@ -915,7 +915,7 @@ JWT signature verification answers “was this token issued and unmodified?” I
 
 ### Step 5: optional central entitlements
 
-When `ENTITLEMENT_URL` is configured, the guard can load current roles, queues, branch, department, legal entity and country from a central entitlement service. This can make entitlement changes apply before the next login.
+When `ENTITLEMENT_URL` is configured, the guard can load current roles, queues, branch, department, legal entity and country from a central entitlement service. The result is cached locally and in Redis when configured, so entitlement changes apply across replicas before the next login while remaining bounded by the TTL.
 
 If the entitlement service is unavailable, the default behavior is fail closed unless explicitly configured otherwise.
 

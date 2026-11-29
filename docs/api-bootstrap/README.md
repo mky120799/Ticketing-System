@@ -24,7 +24,7 @@ Framework background: [Learn NestJS](../learn-nestjs/README.md) (lessons 1, 2, 3
 
 ## 30-second answer
 
-> `main.ts` first refuses unsafe production configuration, then creates Nest on Fastify with header-redacting logging, a 1 MiB body limit and an explicit trust-proxy setting. It registers Helmet with a JSON-only CSP and HSTS, a per-client rate limit that excludes health, metrics and SSE, a per-request `AsyncLocalStorage` for audit context, the `/v1` prefix, strict CORS from an allow-list, and a global `ValidationPipe` that whitelists, forbids unknown fields and transforms. `AppModule` composes the feature modules (infrastructure ones are global) and installs a global interceptor that audits every 403.
+> `main.ts` first refuses unsafe production configuration, then creates Nest on Fastify with header-redacting logging, a 1 MiB body limit and an explicit trust-proxy setting. It registers Helmet with a JSON-only CSP and HSTS, a per-client rate limit backed by shared Redis counters when configured (local fallback otherwise) that excludes health, metrics and SSE, a per-request `AsyncLocalStorage` for audit context, the `/v1` prefix, strict CORS from an allow-list, and a global `ValidationPipe` that whitelists, forbids unknown fields and transforms. `AppModule` composes the feature modules (infrastructure ones are global) and installs a global interceptor that audits every 403.
 
 ## Related
 

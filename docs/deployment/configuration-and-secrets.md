@@ -118,7 +118,7 @@ Some numbers are **per pod**. When the HPA runs six pods, they multiply:
 | Setting | Per pod | With 6 pods | What to do |
 |---|---|---|---|
 | `DATABASE_POOL_MAX` (default 20) | up to 20 connections | up to **120**: above PostgreSQL's default `max_connections` of 100 | Size the pool so `pods × pool + migrations + admin < max_connections`, or add PgBouncer ([database in deployment](database-in-deployment.md#6-the-connection-budget)). |
-| `RATE_LIMIT_PER_MINUTE` (600) | 600/min per client IP, counted in memory | up to 3,600/min (each pod counts separately) | Enforce the real limit at the gateway; keep this as a backstop. |
+| `RATE_LIMIT_PER_MINUTE` (600) | 600/min per client IP, shared through Redis when `REDIS_URL` is configured; otherwise per pod | 600/min cluster-wide with shared Redis, or up to 3,600/min without it | Use unique Redis prefixes per environment and keep a gateway limit as an outer control. |
 | SSE connections | each pod holds its own streams and one `LISTEN` connection | 6 `LISTEN` connections | Fine; counts toward the connection budget. |
 | Background workers | every pod runs the outbox dispatcher, scanner and email workers | 6 dispatchers | Safe by design (skip-locked claims), but each polls the database every `OUTBOX_POLL_MS` (2 s): 6 pods = 3 polls per second. |
 
@@ -135,7 +135,7 @@ The chart **never creates Secrets from values** ([values.yaml#L33-L39](../../dep
 |---|---|---|---|
 | `DATABASE_URL` | **yes** (not `optional`) | API | Connection string for the **restricted** `case_app` account. |
 | `MIGRATION_DATABASE_URL` | yes if migrations enabled | migrate Job only | Connection string for the **owner** `case_owner` account. |
-| `REDIS_URL` | no | API | Cache. |
+| `REDIS_URL` | no | API | Configuration/compliance and authentication external-check cache, plus shared global/portal rate-limit stores when configured. Use TLS/ACLs in production. |
 | `METRICS_TOKEN` | no (metrics endpoint off without it) | API, ServiceMonitor | Bearer token Prometheus must send. |
 | `OBJECT_STORAGE_ACCESS_KEY_ID`, `OBJECT_STORAGE_SECRET_ACCESS_KEY` | no | API | Bucket credentials (omit if the platform uses workload identity). |
 | `SMTP_USER`, `SMTP_PASSWORD`, `IMAP_USER`, `IMAP_PASSWORD` | no | email workers | Mail accounts. |
@@ -153,6 +153,8 @@ How the template wires them ([_helpers.tpl#L86-L99](../../deploy/helm/bank-case/
 - name: REDIS_URL
   valueFrom: { secretKeyRef: { name: bank-case-secrets, key: REDIS_URL, optional: true } }
 ```
+
+`REDIS_KEY_PREFIX` and `REDIS_RATE_LIMIT_KEY_PREFIX` are non-secret deployment settings. Set distinct values per environment; the chart defaults them to `bank-case:production` and `bank-case:production:rate-limit`.
 
 | Field | Plain meaning |
 |---|---|
@@ -231,6 +233,9 @@ The complete list with comments is [apps/api/.env.example](../../apps/api/.env.e
 | `RETENTION_ENFORCEMENT_ENABLED` | **false** | De-identifies expired closed tickets. **Destructive**; enable only after the bank approves retention schedules. |
 | `BUSINESS_TIMEZONE` | `Australia/Sydney` | Business-day maths for regulatory clocks. |
 | `METRICS_TOKEN` | unset = endpoint off | Enables `/v1/metrics` behind a bearer token. |
+| `REDIS_KEY_PREFIX` | environment-specific default | Prefixes configuration, compliance, authentication-check and portal-counter keys; use a distinct value per deployment. |
+| `REDIS_RATE_LIMIT_KEY_PREFIX` | environment-specific default | Prefixes shared rate-limit counters separately from cache keys. |
+| `REDIS_CONNECT_TIMEOUT_MS` / `REDIS_RETRY_DELAY_MS` | 1000 / 5000 | Cache connection timeout and retry cooldown; Redis remains optional. |
 | `TRUST_PROXY` | false (chart: true) | Trust `X-Forwarded-For` so rate limiting sees the real client IP behind the ingress. Only true behind a trusted proxy; otherwise clients could spoof their IP. |
 | `STEP_UP_MAX_AGE_SECONDS` | 0 (chart: 900) | Sensitive actions need a login within the last 15 minutes. |
 | `AUDIT_REQUIRE_RESTRICTED_DB_ROLE` | false (chart: true) | Refuse to start as an account that could alter the audit trail. |

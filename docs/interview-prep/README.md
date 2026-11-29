@@ -43,7 +43,7 @@ Boundary/entry point → identity and input → service decision (policy, rules)
 | Deployment | "Three hardened images plus PostgreSQL; Compose with profiles locally; a Helm chart with a migration hook, a one-host ingress, HPA, PDB and default-deny networking; settings as values plus one external Secret, frontends configured by a generated `config.js`; fail-closed guards on unsafe settings and on an over-privileged DB account; replicas are safe because coordination lives in PostgreSQL." | [deployment/interview-qa.md](../deployment/interview-qa.md) |
 | API bootstrap | "Safety check first; Fastify with redacted logs; Helmet, rate limit, ALS, strict CORS, whitelist validation; global denied-audit interceptor." | [api-bootstrap/interview-qa.md](../api-bootstrap/interview-qa.md) |
 | Observability | "A route-template-labelled HTTP interceptor; business gauges at scrape time; a token-protected scrape; live vs ready vs safety." | [observability/README.md](../observability/README.md) |
-| Cache | "Optional, lazy, TTL-bound, fail-open Redis; never authoritative." | [cache/README.md](../cache/README.md) |
+| Cache | "Optional, lazy, TTL-bound, fail-open Redis; never authoritative; shared rate-limit counters when configured." | [cache/README.md](../cache/README.md) |
 | Frontend | "Providers in dependency order; capability-gated routes for UX; one typed API client; TanStack Query with hierarchical keys and a shared mutation hook; SSE triggers refetches." | [frontend-architecture/interview-qa.md](../frontend-architecture/interview-qa.md) |
 
 ---

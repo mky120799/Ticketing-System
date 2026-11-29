@@ -70,6 +70,8 @@ export class MetricsService {
     this.redisOperations.set({ operation: 'errors' }, redis.errors);
     this.redisOperations.set({ operation: 'writes' }, redis.writes);
     this.redisOperations.set({ operation: 'deletes' }, redis.deletes);
+    this.redisOperations.set({ operation: 'rate_limit_checks' }, redis.rateLimitChecks);
+    this.redisOperations.set({ operation: 'rate_limit_blocks' }, redis.rateLimitBlocks);
     return this.registry.metrics();
   }
 }

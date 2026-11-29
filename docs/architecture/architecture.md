@@ -99,7 +99,7 @@ Staff web / mobile / customer portal / controlled intake adapters
                  |                              |--> source-system adapters
                  |
                  +--> Encrypted S3 object storage --> malware scanner
-                 +--> Redis (short-lived cache/idempotency coordination only)
+                 +--> Redis (short-lived read/auth cache and rate-limit coordination only)
                  +--> OpenSearch (masked/minimized search projection)
 
   OpenTelemetry --> collector --> metrics/logs/traces --> SIEM/Grafana
@@ -178,11 +178,11 @@ Confirm claims, queues, data classifications, authoritative systems, event schem
 
 ### Phase 1 — first working increment
 
-Deliver the local NestJS/React scaffold, PostgreSQL migrations, development Keycloak only, JWT/policy guards, roles, ticket CRUD, idempotency, masking, append-only audit, notes/status, attachment metadata, relationships, scoped dashboard/audit views, transactional outbox, governed communications, an optional fail-open Redis cache seam, tests, CI, and documentation. This repository contains this slice; external providers remain adapters to be approved.
+Deliver the local NestJS/React scaffold, PostgreSQL migrations, development Keycloak only, JWT/policy guards, roles, ticket CRUD, idempotency, masking, append-only audit, notes/status, attachment metadata, relationships, scoped dashboard/audit views, transactional outbox, governed communications, optional fail-open Redis read/auth caching and rate-limit coordination, tests, CI, and documentation. This repository contains this slice; external providers remain adapters to be approved.
 
 ### Phase 2 — controlled pilot
 
-Integrate the bank IdP and gateway, Camunda SLA/workflow workers, approved Kafka/event bus, production Redis coordination/cache policy, encrypted object storage and malware scanning, one source system, one notification channel, OpenTelemetry/SIEM, operational runbooks, and reconciliation. Pilot one legal entity, a small queue set, and synthetic/UAT data first.
+Integrate the bank IdP and gateway, Camunda SLA/workflow workers, approved Kafka/event bus, production Redis TLS/ACL and read/auth-cache/rate-limit policy, encrypted object storage and malware scanning, one source system, one notification channel, OpenTelemetry/SIEM, operational runbooks, and reconciliation. Pilot one legal entity, a small queue set, and synthetic/UAT data first.
 
 ### Phase 3 — expand and harden
 
@@ -205,7 +205,7 @@ Phase 1 is complete and Phase 2 is built as far as it can be without the bank's 
 - Kafka or the bank-approved event bus supports durable integration, replay, partitioning, and consumer isolation.
 - Browser live updates use Server-Sent Events fed by PostgreSQL LISTEN/NOTIFY, not WebSockets; actions remain REST. WebSockets are reserved for a later bidirectional need such as customer chat (see `docs/project/implementation-log.md`).
 - Until Camunda timers are provisioned, SLA evaluation and escalation run in an in-app scheduler guarded by a Postgres advisory lock; the rule tables and events are the contract Camunda workers would later take over.
-- Redis is limited to short-lived cache/coordination and never becomes the authoritative case store.
+- Redis is limited to short-lived configuration/compliance/authentication external-check caching and rate-limit coordination; it never becomes the authoritative case or identity store. Cache misses and cache outages fall back to PostgreSQL or the external authority, while rate-limit failures are explicitly fail-open.
 - S3-compatible encrypted object storage is used for attachment bytes; OpenSearch receives only minimized search projections.
 - OIDC/SAML through the bank IdP, gateway/WAF, Vault/KMS/HSM, Kubernetes/OpenShift, and OpenTelemetry align the platform to existing bank controls.
 

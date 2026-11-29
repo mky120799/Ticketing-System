@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { ForbiddenException, UnauthorizedException } from "@nestjs/common";
 import type { JWTPayload } from "jose";
+import type { RedisCacheService } from "../cache/redis-cache.service.js";
 import type { UserContext } from "./user-context.js";
 
 const list = (value: string | undefined) =>
@@ -50,6 +51,30 @@ class TtlCache {
   }
 }
 
+export interface AuthCheckOptions {
+  cache?: Pick<RedisCacheService, "getJson" | "setJson">;
+  issuer?: string;
+  audience?: string;
+  expiresAt?: number;
+}
+
+const cacheKey = (kind: string, value: string, options: AuthCheckOptions): string => {
+  const scope = `${options.issuer ?? ""}\u0000${options.audience ?? ""}\u0000${value}`;
+  return `auth:${kind}:v1:${createHash("sha256").update(scope).digest("hex")}`;
+};
+
+const cacheTtl = (configured: number, expiresAt?: number): number => {
+  if (!Number.isFinite(configured) || configured <= 0) return 0;
+  if (typeof expiresAt === "number" && Number.isFinite(expiresAt)) {
+    return Math.max(0, Math.min(configured, expiresAt - Math.floor(Date.now() / 1000)));
+  }
+  return configured;
+};
+
+const setLocal = (cache: TtlCache, key: string, value: unknown, ttlSeconds: number): void => {
+  if (ttlSeconds > 0) cache.set(key, value, ttlSeconds);
+};
+
 const introspectionCache = new TtlCache();
 /**
  * Optional revocation check (RFC 7662). With AUTH_INTROSPECTION_URL set, a token the identity provider no longer
@@ -57,11 +82,21 @@ const introspectionCache = new TtlCache();
  * briefly (AUTH_INTROSPECTION_CACHE_SECONDS, default 30), so revocation takes effect within that window. If the lookup
  * fails the request is refused unless AUTH_INTROSPECTION_FAIL_OPEN=true.
  */
-export async function assertTokenActive(token: string): Promise<void> {
+export async function assertTokenActive(token: string, options: AuthCheckOptions = {}): Promise<void> {
   const url = process.env.AUTH_INTROSPECTION_URL;
   if (!url) return;
   const cacheSeconds = Number(process.env.AUTH_INTROSPECTION_CACHE_SECONDS ?? 30);
   const key = createHash("sha256").update(token).digest("hex");
+  const ttlSeconds = cacheTtl(cacheSeconds, options.expiresAt);
+  const sharedKey = cacheKey("introspection", token, options);
+  if (options.cache && process.env.REDIS_URL) {
+    const shared = await options.cache.getJson<{ active?: unknown }>(sharedKey);
+    if (typeof shared?.active === "boolean") {
+      setLocal(introspectionCache, key, shared.active, ttlSeconds);
+      if (!shared.active) throw new UnauthorizedException("Token has been revoked");
+      return;
+    }
+  }
   const cached = introspectionCache.get<boolean>(key);
   if (cached !== undefined) {
     if (!cached) throw new UnauthorizedException("Token has been revoked");
@@ -84,11 +119,9 @@ export async function assertTokenActive(token: string): Promise<void> {
       throw new Error(`introspection returned ${response.status}`);
     const active =
       ((await response.json()) as { active?: boolean }).active === true;
-    introspectionCache.set(
-      key,
-      active,
-      cacheSeconds,
-    );
+    setLocal(introspectionCache, key, active, ttlSeconds);
+    if (options.cache && process.env.REDIS_URL && ttlSeconds > 0)
+      await options.cache.setJson(sharedKey, { active }, ttlSeconds).catch(() => undefined);
     if (!active) throw new UnauthorizedException("Token has been revoked");
   } catch (error) {
     if (error instanceof UnauthorizedException) throw error;
@@ -113,12 +146,27 @@ const entitlementCache = new TtlCache(2000);
  */
 export async function lookupEntitlements(
   subject: string,
+  options: AuthCheckOptions = {},
 ): Promise<EntitlementOverride | null> {
   const url = process.env.ENTITLEMENT_URL;
   if (!url) return null;
   const cacheSeconds = Number(process.env.ENTITLEMENT_CACHE_SECONDS ?? 60);
-  const cached = entitlementCache.get<EntitlementOverride>(subject);
-  if (cached) return cached;
+  const ttlSeconds = cacheTtl(cacheSeconds, options.expiresAt);
+  const localKey = cacheKey("entitlements", subject, options);
+  const sharedKey = localKey;
+  if (options.cache && process.env.REDIS_URL) {
+    const shared = await options.cache.getJson<{ found?: unknown; value?: EntitlementOverride }>(sharedKey);
+    if (shared && shared.found === false) throw new UnauthorizedException("No entitlements are recorded for this user");
+    if (shared && shared.found === true && shared.value && typeof shared.value === "object") {
+      setLocal(entitlementCache, localKey, shared.value, ttlSeconds);
+      return shared.value;
+    }
+  }
+  const cached = entitlementCache.get<EntitlementOverride | null>(localKey);
+  if (cached !== undefined) {
+    if (cached === null) throw new UnauthorizedException("No entitlements are recorded for this user");
+    return cached;
+  }
   try {
     const response = await fetch(
       `${url}${url.includes("?") ? "&" : "?"}subject=${encodeURIComponent(subject)}`,
@@ -129,18 +177,20 @@ export async function lookupEntitlements(
         signal: AbortSignal.timeout(3000),
       },
     );
-    if (response.status === 404)
+    if (response.status === 404) {
+      setLocal(entitlementCache, localKey, null, ttlSeconds);
+      if (options.cache && process.env.REDIS_URL && ttlSeconds > 0)
+        await options.cache.setJson(sharedKey, { found: false }, ttlSeconds).catch(() => undefined);
       throw new UnauthorizedException(
         "No entitlements are recorded for this user",
       );
+    }
     if (!response.ok)
       throw new Error(`entitlement service returned ${response.status}`);
     const value = (await response.json()) as EntitlementOverride;
-    entitlementCache.set(
-      subject,
-      value,
-      cacheSeconds,
-    );
+    setLocal(entitlementCache, localKey, value, ttlSeconds);
+    if (options.cache && process.env.REDIS_URL && ttlSeconds > 0)
+      await options.cache.setJson(sharedKey, { found: true, value }, ttlSeconds).catch(() => undefined);
     return value;
   } catch (error) {
     if (error instanceof UnauthorizedException) throw error;

@@ -2,11 +2,13 @@ import {
   CanActivate,
   ExecutionContext,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from "@nestjs/common";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import type { FastifyRequest } from "fastify";
 import { requestContext } from "../audit/request-context.js";
+import { RedisCacheService } from "../cache/redis-cache.service.js";
 import {
   assertAllowedClient,
   assertTokenActive,
@@ -42,6 +44,8 @@ export class AuthGuard implements CanActivate {
     new URL(process.env.OIDC_JWKS_URI ?? "http://invalid.local/jwks"),
   );
 
+  constructor(@Optional() private readonly cache?: RedisCacheService) {}
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<FastifyRequest>();
     const authorization = request.headers.authorization;
@@ -56,11 +60,17 @@ export class AuthGuard implements CanActivate {
         algorithms: ["RS256", "ES256", "PS256"],
       });
       assertAllowedClient(payload);
-      await assertTokenActive(authorization.slice(7));
+      await assertTokenActive(authorization.slice(7), {
+        cache: this.cache,
+        issuer: this.issuer,
+        audience: this.audience,
+        expiresAt: payload.exp,
+      });
       request.user = this.toUserContext(
         payload,
         await lookupEntitlements(
           typeof payload.sub === "string" ? payload.sub : "",
+          { cache: this.cache, issuer: this.issuer, audience: this.audience, expiresAt: payload.exp },
         ),
       );
       const context = requestContext.getStore();

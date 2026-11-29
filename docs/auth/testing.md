@@ -47,7 +47,7 @@ Then tokens are signed with the private key ([L57-L61](../../apps/api/test/auth.
 
 ## 3. How hardening tests fake external services
 
-[auth-hardening.spec.ts#L13-L19](../../apps/api/test/auth-hardening.spec.ts#L13-L19): one HTTP server answers `/jwks`, `/introspect` (with switchable `active` and a "down" mode) and `/entitlements` (returns an override or 404). Cache TTLs are set to `0` in the tests so every call hits the fake server.
+[auth-hardening.spec.ts#L13-L19](../../apps/api/test/auth-hardening.spec.ts#L13-L19): one HTTP server answers `/jwks`, `/introspect` (with switchable `active` and a "down" mode) and `/entitlements` (returns an override or 404). Cache TTLs are set to `0` for source-service tests so every call hits the fake server; separate tests pre-seed a fake shared cache and prove the guard can use Redis results without contacting either service.
 
 The revocation test reads like a story ([L41-L47](../../apps/api/test/auth-hardening.spec.ts#L41-L47)):
 
@@ -80,6 +80,7 @@ cd e2e && npx playwright test                   # browser, needs the docker stac
 | Human token missing `country` | Expect 401 "claims missing" |
 | Correlation ID longer than 128 characters is replaced | Assert `request.correlationId !== header` |
 | Introspection cache key is a hash (not the token) | Spy on the cache map |
+| Shared Redis introspection/entitlement cache | [auth-redis-cache.spec.ts](../../apps/api/test/auth-redis-cache.spec.ts) pre-seeds a fake shared cache and verifies source services are skipped; misses also store the source result |
 | Frontend: `completeSignIn` runs once under StrictMode; `safeReturnPath` cases; 401 → sign-out; step-up event → banner | Vitest + React Testing Library around `SessionProvider` |
 
 ## 6. Interview answer

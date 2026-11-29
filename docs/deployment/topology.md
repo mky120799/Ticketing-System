@@ -17,7 +17,7 @@ The platform ships **three images** and depends on **up to seven** outside servi
 | **Customer portal** (`bank-case-portal`) | Second React SPA for customers, also nginx. | Yes: [apps/portal/Dockerfile](../../apps/portal/Dockerfile) | Optional (`portal.enabled`) | No |
 | **PostgreSQL 16** | The source of truth: tickets, audit chain, outbox, notifications, configuration, locks and leases. | No (the bank's managed Postgres) | **Yes** | **Yes** |
 | **Identity provider (OIDC)** | Issues staff and customer tokens. Keycloak locally; the bank's IdP in production. | No | **Yes** (for anyone to sign in) | Yes (its own) |
-| **Redis** | Optional cache for a few read paths; **fail-open** (if Redis is down the API reads the database). | No | No | No (cache only) |
+| **Redis** | Optional configuration/compliance/authentication external-check cache plus shared global and portal rate-limit counters; reads fall back to PostgreSQL or the external authority, and rate limiting falls back or fails open if Redis is down. | No | No (the API remains available, with PostgreSQL/external-service fallback) | No (cache/counters only) |
 | **Object storage (S3 API)** | Attachments and audit anchors. | No | No (uploads disabled without it) | **Yes** |
 | **ClamAV** | Malware scanner for uploaded files. | No | No (files stay "pending scan") | No |
 | **Kafka (or compatible)** | The bank's event bus; the outbox publishes to it. | No | No (`OUTBOX_PUBLISHER=log` just logs) | Yes (its own) |
@@ -156,9 +156,9 @@ Every piece of work that must happen **once** is coordinated through PostgreSQL,
 | Auto-assignment | per-queue advisory lock | No double-assignment |
 | Idempotency keys, intake ledger | unique constraints | One ticket per key |
 | Live updates | `pg_notify` → every replica's own `LISTEN` → its own browsers ([live updates](../live-updates/README.md)) | Every browser hears every relevant event |
-| Rate limiting | **in memory, per pod** | The real limit is `RATE_LIMIT_PER_MINUTE × replicas`; put the authoritative limit at the gateway ([configuration](configuration-and-secrets.md#4-settings-that-change-with-replica-count)) |
+| Rate limiting | Redis-backed shared counters when `REDIS_URL` is configured; local per-pod counters otherwise | The API counter is shared only when Redis is configured and fails open if Redis is unavailable; keep a gateway limit as the authoritative outer control ([configuration](configuration-and-secrets.md#4-settings-that-change-with-replica-count)) |
 
-That last row is the one thing that does **not** scale transparently. Mention it in interviews; it shows you understand the difference between per-process and shared state.
+Without Redis, global rate-limit counters are per-process and portal counters use PostgreSQL. With Redis, global and portal counters are shared and authentication external-check results are reused, while cached values remain non-authoritative and PostgreSQL/identity providers remain the source of truth.
 
 Two more consequences of the stateless design:
 

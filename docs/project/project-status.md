@@ -81,7 +81,7 @@ Plain-language summary of what is built and what is not. "Done" means built and 
 - Skills, shift and absence-aware assignment; workflow guards beyond roles (for example approval before resolve)
 - Staff screen to list or withdraw upload links (the API exists); mobile app; phone integration
 - Template versioning and localisation; a graphical workflow editor (it is a JSON editor)
-- Rate limiting is per server instance (the bank's gateway should also limit)
+- API rate limiting is shared through Redis when configured and otherwise per server instance; the bank's gateway should also limit
 - Events written before audit version 2 are link-checked only; staff-typed reasons in audit metadata cannot be removed later
 - A broader automated test suite (the controls that matter most are covered; most screens are covered only by the main browser flows)
 - Dev-realm demo logins must never reach a shared environment (the start-up guard enforces this in production mode)

@@ -67,8 +67,7 @@ export class PortalAttachmentsService {
       if (used >= authority.link.maxFiles) throw new ConflictException(`This link allows up to ${authority.link.maxFiles} documents. Please contact us if you need to send more.`);
     }
     if (authority.hourlyReference) {
-      const recent = Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM attachments a WHERE a.uploaded_by=$1 AND a.created_at > now() - interval '1 hour' AND EXISTS (SELECT 1 FROM ticket_references r WHERE r.ticket_id=a.ticket_id AND r.opaque_reference=$2)", [actor, authority.hourlyReference])).rows[0].n);
-      if (recent >= maxPerHour()) throw new HttpException('You have sent several documents recently. Please wait a while.', HttpStatus.TOO_MANY_REQUESTS);
+      await this.portal.assertCustomerLimit(authority.hourlyReference, 'uploads', maxPerHour(), async () => Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM attachments a WHERE a.uploaded_by=$1 AND a.created_at > now() - interval '1 hour' AND EXISTS (SELECT 1 FROM ticket_references r WHERE r.ticket_id=a.ticket_id AND r.opaque_reference=$2)", [actor, authority.hourlyReference])).rows[0].n));
     }
 
     const id = randomUUID(); const objectKey = `tickets/${ticketId}/attachments/${id}`;

@@ -41,7 +41,7 @@ Example: 200,000 cases a year at ~40 audit events per case is ~8 million events,
 
 ## Operating limits already built in
 
-Per-client rate limit (`RATE_LIMIT_PER_MINUTE`, per instance), 1 MiB request bodies, 5 live streams per user, batch sizes (500 SLA updates per tick, 25 outbox events per batch, 10 deliveries/scans per pass), database connection, statement and idle-in-transaction timeouts, so one slow request cannot hold the audit lock indefinitely.
+Per-client rate limit (`RATE_LIMIT_PER_MINUTE`, shared through Redis when `REDIS_URL` is configured and otherwise per instance), 1 MiB request bodies, 5 live streams per user, batch sizes (500 SLA updates per tick, 25 outbox events per batch, 10 deliveries/scans per pass), database connection, statement and idle-in-transaction timeouts, so one slow request cannot hold the audit lock indefinitely.
 
 ## Running it yourself
 

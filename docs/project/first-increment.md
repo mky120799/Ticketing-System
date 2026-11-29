@@ -50,7 +50,7 @@ Auditors can retrieve a scoped immutable event report with `GET /v1/audit/ticket
 
 Active queues, categories, SLA policies, and communication templates are governed by `case_queues`, `ticket_categories`, `sla_policies`, and `communication_templates`; scoped reads expose only safe active configuration. Administrator-only queue/category/SLA/template mutations are validated, audited, and emitted through the outbox. `POST /v1/dashboard/sla/reconcile` is an idempotent supervisor/administrator hook for the future Camunda timer worker; it updates only scoped overdue tickets and emits one minimized state-change event per transition. Ticket creation rejects incompatible category/queue/department/entity combinations.
 
-Redis is available as an optional cache for the safe active communication-template list. Cache connection or serialization failures fail open to PostgreSQL, writes invalidate the key, and no ticket, authorization, SLA, or audit decision depends on Redis.
+Redis is available as an optional, namespaced cache for short-lived configuration/compliance read models and authentication introspection/entitlement results, plus shared global and portal rate-limit counters when configured. Cache connection or serialization failures fall through to PostgreSQL or the external identity authority; counters fall back to PostgreSQL for portal limits and fail open for the global limiter. Cache writes use validated TTLs and retry after a short cooldown; configuration writes invalidate affected old and new scope keys. No ticket, JWT verification, authorization, SLA, or audit decision depends on Redis.
 
 ## Regulatory complaints
 

@@ -1,6 +1,7 @@
-import { HttpException, HttpStatus, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { createHash } from 'node:crypto';
+import { HttpException, HttpStatus, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import type { UserContext } from '../auth/user-context.js';
+import { RedisCacheService } from '../cache/redis-cache.service.js';
 import { PgService } from '../database/pg.service.js';
 import { friendlyStatus, renderMessage, ticketReference } from '../email/message-template.js';
 import { CustomerReplyService } from '../intake/customer-reply.service.js';
@@ -15,15 +16,14 @@ const MAX_MESSAGES_PER_HOUR = () => Number(process.env.PORTAL_MAX_MESSAGES_PER_H
 /** The customer-facing view of their own requests. Everything is keyed by the customer's identity and never shows internal data. */
 @Injectable()
 export class PortalService {
-  constructor(private readonly db: PgService, private readonly intake: IntakeService, private readonly replies: CustomerReplyService) {}
+  constructor(private readonly db: PgService, private readonly intake: IntakeService, private readonly replies: CustomerReplyService, @Optional() private readonly cache?: RedisCacheService) {}
 
   /** The opaque reference stored on the customer's tickets. Derived from their account ID; long IDs are hashed to fit. */
   customerReference(subject: string): string { return subject.length <= 200 ? `PORTAL-${subject}` : `PORTAL-${createHash('sha256').update(subject).digest('hex').slice(0, 40)}`; }
 
   async create(subject: string, dto: CreatePortalRequestDto, idempotencyKey: string, correlationId: string): Promise<{ id: string; reference: string; duplicate: boolean }> {
     const reference = this.customerReference(subject);
-    const recent = Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM tickets t JOIN ticket_references r ON r.ticket_id=t.id WHERE t.source_channel='portal' AND r.opaque_reference=$1 AND t.created_at > now() - interval '1 hour'", [reference])).rows[0].n);
-    if (recent >= MAX_REQUESTS_PER_HOUR()) throw new HttpException('You have raised several requests recently. Please wait a while before raising another.', HttpStatus.TOO_MANY_REQUESTS);
+    await this.assertCustomerLimit(reference, 'requests', MAX_REQUESTS_PER_HOUR(), async () => Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM tickets t JOIN ticket_references r ON r.ticket_id=t.id WHERE t.source_channel='portal' AND r.opaque_reference=$1 AND t.created_at > now() - interval '1 hour'", [reference])).rows[0].n));
     try {
       const created = await this.intake.create(ADAPTER, 'portal', { messageId: `${reference}:${idempotencyKey}`.slice(0, 200), senderReference: reference, subject: dto.subject.trim(), body: dto.description.trim(), ...(dto.kind === 'complaint' ? { category: 'complaint' } : dto.kind === 'correction' ? { category: 'privacy-correction' } : {}) }, correlationId);
       return { id: created.ticketId, reference: ticketReference(created.ticketId), duplicate: created.duplicate };
@@ -58,9 +58,24 @@ export class PortalService {
 
   async reply(subject: string, ticketId: string, body: string): Promise<void> {
     await this.detail(subject, ticketId); // ownership check (404 for anyone else's request)
-    const recent = Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM ticket_notes n JOIN ticket_references r ON r.ticket_id=n.ticket_id WHERE n.author_id='customer:portal' AND r.opaque_reference=$1 AND n.created_at > now() - interval '1 hour'", [this.customerReference(subject)])).rows[0].n);
-    if (recent >= MAX_MESSAGES_PER_HOUR()) throw new HttpException('You have sent several messages recently. Please wait a while.', HttpStatus.TOO_MANY_REQUESTS);
+    const reference = this.customerReference(subject);
+    await this.assertCustomerLimit(reference, 'messages', MAX_MESSAGES_PER_HOUR(), async () => Number((await this.db.query<{ n: string }>("SELECT count(*)::text AS n FROM ticket_notes n JOIN ticket_references r ON r.ticket_id=n.ticket_id WHERE n.author_id='customer:portal' AND r.opaque_reference=$1 AND n.created_at > now() - interval '1 hour'", [reference])).rows[0].n));
     await this.db.transaction((client) => this.replies.add(client, ticketId, body.trim(), 'portal'));
+  }
+
+  async assertCustomerLimit(reference: string, kind: 'requests' | 'messages' | 'uploads', limit: number, databaseCount: () => Promise<number>): Promise<void> {
+    const member = `${Date.now()}:${randomUUID()}`;
+    const key = `portal-rate-limit:${kind}:${createHash('sha256').update(reference).digest('hex')}`;
+    const shared = await this.cache?.consumeSlidingWindow(key, limit, 3600, member);
+    const recent = shared?.count ?? await databaseCount();
+    if (shared ? !shared.allowed : recent >= limit) {
+      const message = kind === 'requests'
+        ? 'You have raised several requests recently. Please wait a while before raising another.'
+        : kind === 'messages'
+          ? 'You have sent several messages recently. Please wait a while.'
+          : 'You have sent several documents recently. Please wait a while.';
+      throw new HttpException(message, HttpStatus.TOO_MANY_REQUESTS);
+    }
   }
 
   private summary(r: { id: string; subject: string; status: string; created_at: Date; updated_at: Date; is_complaint: boolean; case_kind: string | null; regulatory_profile: string | null; first_responded_at: Date | null; final_response_due_at: Date | null }) {

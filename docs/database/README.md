@@ -3,7 +3,7 @@
 > **PostgreSQL** is a relational database: it stores data in tables of rows and columns, enforces rules about that data, and lets many programs read and change it at the same time without corrupting it.
 > In plain words: it is the bank's ledger. Everything important is written there first, written carefully, and written so that two clerks writing at once never smudge each other's entries.
 
-In this project PostgreSQL is the **single source of truth** (the one place whose answer wins when two places disagree). Tickets, audit evidence, the outbox, notifications, configuration and even live-update signals all go through it. Redis is an optional cache, Kafka is downstream, and object storage holds file bytes, but if any of those disagree with PostgreSQL, PostgreSQL is right.
+In this project PostgreSQL is the **single source of truth** (the one place whose answer wins when two places disagree). Tickets, audit evidence, the outbox, notifications, configuration and even live-update signals all go through it. Redis is an optional cache and rate-limit coordination store, Kafka is downstream, and object storage holds file bytes, but if any authoritative data disagrees with PostgreSQL, PostgreSQL is right.
 
 This folder is a **course**. It teaches databases from the ground up, and every idea is proven against real code, real migrations, and experiments you can run on your laptop. The lab outputs quoted in these pages were captured on the project's own PostgreSQL 16 container.
 

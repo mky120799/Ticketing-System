@@ -24,7 +24,7 @@ flowchart TB
   end
   subgraph Data["Data tier"]
     PG[("PostgreSQL<br/>authoritative · audit · outbox")]
-    R[("Redis<br/>non-authoritative cache")]
+    R[("Redis<br/>non-authoritative read/auth cache + rate-limit counters")]
   end
   subgraph Ext["Bank / external services"]
     IDP["Bank IdP<br/>(OIDC + JWKS)"]
@@ -94,7 +94,7 @@ CI runs lint, build, unit, e2e and database integration tests, `npm audit` (high
 
 - No third-party penetration test, DAST, or threat-model workshop with the bank yet.
 - No customer-portal identity (intake is a stub); no dedicated correction workflow.
-- Rate limiting is per instance. Audit anchors protect against truncation only up to the last anchor; events written before audit version 2 are link-checked only.
+- API rate limiting is shared through Redis when configured and falls back to per-instance counters otherwise; the bank's gateway remains the outer control. Audit anchors protect against truncation only up to the last anchor; events written before audit version 2 are link-checked only.
 - Accessibility (WCAG 2.1 AA) has not been audited.
 - Kafka and real object storage have not been exercised.
 - The dev realm contains demo credentials that must never reach a shared environment.

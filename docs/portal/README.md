@@ -50,11 +50,11 @@ Documents (signed-in and link uploads) are explained in [Attachments → custome
 | **Projection** | The customer-safe view: friendly status, customer-visible notes, sent portal messages, own document statuses. No internal notes, queue, assignee, SLA or internal status codes |
 | **Non-enumerating 404** | "Not found" for both "doesn't exist" and "not yours", so nobody can probe IDs |
 | **no-store** | HTTP header telling browsers and proxies not to cache sensitive responses |
-| **Rate limit (per customer)** | Max requests, messages and uploads per hour, counted in the database |
+| **Rate limit (per customer)** | Max requests, messages and uploads per hour, enforced with Redis sliding-window counters when configured and PostgreSQL fallback otherwise |
 
 ## 30-second answer
 
-> The portal is a separate OIDC app and a separate guard: customer tokens come from another realm, issuer and audience, so they can't call staff routes and staff tokens can't call portal routes. The guard only exposes the subject. The service derives `PORTAL-<subject>` and joins every query through that reference, so ownership is never taken from the request. Creation goes through the normal intake path, which gives idempotency, routing, SLA, audit and assignment. Responses are customer-safe projections with no-store caching, and replies and uploads are rate-limited and reuse the shared reply and upload state machines.
+> The portal is a separate OIDC app and a separate guard: customer tokens come from another realm, issuer and audience, so they can't call staff routes and staff tokens can't call portal routes. The guard only exposes the subject. The service derives `PORTAL-<subject>` and joins every query through that reference, so ownership is never taken from the request. Creation goes through the normal intake path, which gives idempotency, routing, SLA, audit and assignment. Responses are customer-safe projections with no-store caching, and replies and uploads use Redis sliding-window limits when configured, with PostgreSQL fallback, while reusing the shared reply and upload state machines.
 
 ## Related
 

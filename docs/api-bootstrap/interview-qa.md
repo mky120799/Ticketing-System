@@ -29,4 +29,4 @@
 > To give the audit writer per-request facts (IP, user agent, token ID, ACR) without adding parameters to every method.
 
 **Q9. What would you improve?**
-> A SQLSTATE-aware exception filter, `ParseUUIDPipe` on every ID route, and a distributed rate limiter (the current one is per instance).
+> A SQLSTATE-aware exception filter and `ParseUUIDPipe` on every ID route. The default rate limiter now uses the shared Redis store when `REDIS_URL` is configured, with a separate key namespace and `skipOnError` fail-open behavior; deployments without Redis retain the local limiter, and a gateway-level limit remains useful as an outer control.

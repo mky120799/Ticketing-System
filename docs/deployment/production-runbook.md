@@ -36,7 +36,7 @@ flowchart TB
 | OIDC IdP with a staff realm (and a customer realm for the portal) | Sign-in | Open `<issuer>/.well-known/openid-configuration` | JSON with `issuer`, `jwks_uri` |
 | S3-compatible bucket with versioning (+ Object Lock for anchors) | Attachments, audit anchors | Bank storage team | — |
 | DNS for `cases.<domain>` and `portal.<domain>` | Browsers find the ingress | `dig cases.bank.example` | The load balancer's address |
-| Optional: Kafka, ClamAV, SMTP/IMAP, Redis, Prometheus Operator | Integrations | — | — |
+| Optional: Kafka, ClamAV, SMTP/IMAP, Redis, Prometheus Operator | Integrations; Redis also provides shared rate-limit counters when configured | — | — |
 
 ---
 

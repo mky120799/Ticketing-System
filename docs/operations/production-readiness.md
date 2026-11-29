@@ -203,7 +203,7 @@ Verified: 33 unit tests, 28 integration tests across 7 suites against live Postg
 | ✅ Alert rules DONE (`deploy/monitoring/alert-rules.yaml`, validated, shipped as a PrometheusRule); the bank wires them to its alerting and builds dashboards | MUST | Us + Bank |
 | ✅ Runbooks DONE (`docs/operations/runbooks.md`); on-call ownership and the bank's incident and change process remain the bank's | MUST | Bank + Us |
 | Distributed tracing and log shipping to the bank's tools | SHOULD | Bank |
-| Shared (cluster-wide) rate limiting at the gateway | SHOULD | Bank |
+| Gateway-level rate limiting as an outer control (API also supports shared Redis counters) | SHOULD | Bank |
 | Zero-downtime upgrade and rollback rehearsal | SHOULD | Us |
 | ✅ DONE — Capacity plan with measured storage growth and sizing guidance (`docs/operations/capacity.md`) | SHOULD | Us |
 | Typed database access (generated row types) to catch schema mistakes at compile time | OPTIONAL | Us |

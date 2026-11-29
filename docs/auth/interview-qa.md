@@ -14,7 +14,7 @@ Practise out loud: the 30-second answer, then the 2-minute answer, then be ready
 ### 2 minutes
 > **Browser.** `auth.ts` configures `oidc-client-ts` with response type `code`, so PKCE is automatic. The page the user wanted goes in `state` and comes back through `safeReturnPath`, which blocks open redirects. `completeSignIn` caches its promise because StrictMode would otherwise redeem the one-time code twice. `SessionProvider` then loads `/me`, listens for silent renewal and expiry, and shows a step-up banner when the API asks for it.
 >
-> **API.** `AuthGuard.canActivate` requires a Bearer header and calls `jose.jwtVerify` with the remote JWKS, issuer, audience and `RS256/ES256/PS256` only. It can then check that the token was issued to an allowed client (`azp`), check revocation through RFC 7662 introspection with a hashed 30-second fail-closed cache, and pull live entitlements. `toUserContext` keeps only known roles and requires full organisational scope for humans. Every failure becomes one generic 401.
+> **API.** `AuthGuard.canActivate` requires a Bearer header and calls `jose.jwtVerify` with the remote JWKS, issuer, audience and `RS256/ES256/PS256` only. It can then check that the token was issued to an allowed client (`azp`), check revocation through RFC 7662 introspection using a hashed 30-second local/Redis cache when configured, and pull live entitlements using a shared 60-second Redis cache when available. `toUserContext` keeps only known roles and requires full organisational scope for humans. Every failure becomes one generic 401.
 >
 > **Authorization.** Services load the ticket and call `assertTicketAccess`: role permission first, then same entity and country, queue, branch-or-ownership for agents, and restricted sensitivity for seniors only. Sensitive actions add step-up and maker-checker. Every 403 is written to the audit trail by a global interceptor.
 
@@ -46,19 +46,19 @@ apps/api/src/audit/denied-authorization.interceptor.ts   403 → authorization.d
 > To stop algorithm-confusion attacks: `alg: none` or `HS256` signed with the public key. We allow only RS256, ES256 and PS256, and `auth-hardening.spec.ts` has a test that forges an HS256 supervisor token and expects 401.
 
 **Q5. A user is fired at 10:00 and their token expires at 10:15. What happens?**
-> With plain JWTs they'd keep access until 10:15. If introspection is enabled, the guard asks the IdP and caches the answer for 30 seconds, so access ends within about 30 seconds. If the entitlement service removes them, a 404 there denies them within the 60-second cache. Both checks fail closed by default.
+> With plain JWTs they'd keep access until 10:15. If introspection is enabled, the guard asks the IdP and caches the answer for 30 seconds; when Redis is configured, all replicas share that short-lived result. If the entitlement service removes them, a 404 there denies them within the 60-second cache, also shared through Redis when available. Both checks fail closed by default; Redis loss falls through to the authoritative service.
 
 **Q6. Why hash the token for the introspection cache key?**
-> The raw token is a bearer credential. If I used it as a map key, a heap dump or a debug log of the cache would leak usable sessions. A SHA-256 digest identifies the token without being one.
+> The raw token is a bearer credential. If I used it as a map key, a heap dump or a debug log of the cache would leak usable sessions. A SHA-256 digest identifies the token without being one. The digest also scopes the shared Redis entry by issuer and audience.
 
 **Q7. Why do humans need branch, department, entity and country, but services don't?**
-> Human access is scoped by those attributes. If one were missing, some query might treat an empty string as "no restriction", so I refuse the token instead. Service identities have exactly one narrow permission, like `attachment:scan`, and never read tickets, so the single permission is their boundary.
+> Human access is scoped by those attributes. If one were missing, some query might treat an empty string as "no restriction", so I refuse the token instead. A token is a service identity only when all of its accepted roles are service roles. A mixed human/service token must still carry human scope and does not receive the service-identity step-up exemption.
 
 **Q8. Where do roles come from?**
 > From the token (`roles` or Keycloak's `realm_access.roles`), or overridden by the bank's entitlement service when it's configured. Either way they're filtered against a closed list, so an unknown role grants nothing.
 
 **Q9. Explain step-up.**
-> Some actions (revealing references, approving, legal holds, exports) need a recent or strong login even though the session is valid. `assertStepUp` accepts either `auth_time` within `STEP_UP_MAX_AGE_SECONDS` or an `acr` in `STEP_UP_ACR_VALUES`. Otherwise it throws a 403 with `code: step_up_required`. The browser sees the code, shows a banner and re-runs the OIDC redirect with `max_age=0`. The user then retries deliberately; we don't auto-replay sensitive actions.
+> Some actions (revealing references, approving, legal holds, exports) need a recent or strong login even though the session is valid. `assertStepUp` accepts either a non-future `auth_time` within `STEP_UP_MAX_AGE_SECONDS` or an `acr` in `STEP_UP_ACR_VALUES`. Otherwise it throws a 403 with `code: step_up_required`. The browser sees the code, shows a banner and re-runs the OIDC redirect with `max_age=0`. The user then retries deliberately; we don't auto-replay sensitive actions.
 
 **Q10. What is maker-checker and how is it enforced?**
 > The requester can't approve their own request. In `decideApproval` I lock the approval row, check `ticket:approve`, require step-up, then call `assertMakerChecker(requested_by, user.subject)`. That's a hard 403, and it's audited.
@@ -99,7 +99,7 @@ apps/api/src/audit/denied-authorization.interceptor.ts   403 → authorization.d
 
 | Trap | Strong answer |
 |---|---|
-| "So JWTs are stateless and can't be revoked?" | "By default yes; that's why I added optional introspection with a bounded 30-second cache. It's a deliberate latency-vs-availability trade-off." |
+| "So JWTs are stateless and can't be revoked?" | "By default yes; that's why I added optional introspection with a bounded 30-second local/Redis cache. It is a deliberate latency-vs-availability trade-off, and Redis loss falls through to the IdP rather than granting access." |
 | "Isn't checking policy in every service repetitive?" | "The *call* is one line; the logic is centralised in `PolicyService`. It must run where the row is loaded, inside the transaction." |
 | "Why not use Nest's `@Roles()` decorator?" | "It only answers RBAC. Our rules depend on row attributes (queue, branch, owner, sensitivity), which aren't known until the service loads the ticket." |
 | "Your frontend has the same matrix, so isn't that duplication?" | "Yes, deliberately: it's for UX only. The API is the authority; a drifting UI just shows a button that returns 403." |

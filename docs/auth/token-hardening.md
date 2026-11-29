@@ -19,8 +19,8 @@ All of this lives in [apps/api/src/auth/token-checks.ts](../../apps/api/src/auth
 | Control | Env var(s) | Default | Fails | Code |
 |---|---|---|---|---|
 | Allowed clients | `AUTH_ALLOWED_CLIENTS` | off (required in production) | 401 | [L9-L14](../../apps/api/src/auth/token-checks.ts#L9-L14) |
-| Revocation (introspection) | `AUTH_INTROSPECTION_URL`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_CACHE_SECONDS` (30), `_FAIL_OPEN` | off | closed (401) | [L31-L48](../../apps/api/src/auth/token-checks.ts#L31-L48) |
-| Central entitlements | `ENTITLEMENT_URL`, `ENTITLEMENT_TOKEN`, `ENTITLEMENT_CACHE_SECONDS` (60), `ENTITLEMENT_FAIL_OPEN` | off | closed (401) | [L57-L74](../../apps/api/src/auth/token-checks.ts#L57-L74) |
+| Revocation (introspection) | `AUTH_INTROSPECTION_URL`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_CACHE_SECONDS` (30), `_FAIL_OPEN` | off | closed (401) | [token-checks.ts](../../apps/api/src/auth/token-checks.ts) |
+| Central entitlements | `ENTITLEMENT_URL`, `ENTITLEMENT_TOKEN`, `ENTITLEMENT_CACHE_SECONDS` (60), `ENTITLEMENT_FAIL_OPEN` | off | closed (401) | [token-checks.ts](../../apps/api/src/auth/token-checks.ts) |
 | Step-up | `STEP_UP_MAX_AGE_SECONDS`, `STEP_UP_ACR_VALUES` | off (local stack: 3600 s) | 403 `step_up_required` | [L81-L88](../../apps/api/src/auth/token-checks.ts#L81-L88) |
 | Production safety | `NODE_ENV=production`, `ALLOW_DEV_SETTINGS` | on in production | process refuses to start | [production-safety.ts#L6-L20](../../apps/api/src/production-safety.ts#L6-L20) |
 
@@ -48,17 +48,18 @@ export function assertAllowedClient(payload: JWTPayload): void {
 
 **Problem:** a JWT is self-contained. If the user is disabled at 10:00 and their token expires at 10:15, the API would accept it for 15 more minutes.
 
-**Solution:** ask the IdP ([token-checks.ts#L31-L48](../../apps/api/src/auth/token-checks.ts#L31-L48)):
+**Solution:** ask the IdP ([token-checks.ts](../../apps/api/src/auth/token-checks.ts)) and cache the result locally plus in Redis when `REDIS_URL` is configured. The local cache keeps development and Redis outages cheap; Redis makes the result shared across API replicas.
 
 ```ts
 const key = createHash('sha256').update(token).digest('hex');      // never cache the raw token
+const cacheSeconds = Number(process.env.AUTH_INTROSPECTION_CACHE_SECONDS ?? 30);
 const cached = introspectionCache.get<boolean>(key);
 if (cached !== undefined) { if (!cached) throw new UnauthorizedException('Token has been revoked'); return; }
 const response = await fetch(url, { method: 'POST',
   headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: `Basic ${credentials}` },
   body: new URLSearchParams({ token }), signal: AbortSignal.timeout(3000) });
 const active = ((await response.json()) as { active?: boolean }).active === true;
-introspectionCache.set(key, active, Number(process.env.AUTH_INTROSPECTION_CACHE_SECONDS ?? 30));
+introspectionCache.set(key, active, cacheSeconds);                  // TtlCache rejects malformed TTLs
 ```
 
 | Design choice | Plain reason |
@@ -69,7 +70,7 @@ introspectionCache.set(key, active, Number(process.env.AUTH_INTROSPECTION_CACHE_
 | **3-second timeout** | A slow IdP must not hang our request threads. |
 | **Fail closed** unless `AUTH_INTROSPECTION_FAIL_OPEN=true` | If we cannot confirm the token is active, we assume it isn't. Turning fail-open on is an explicit availability-over-security decision. |
 
-The tiny `TtlCache` ([L16-L22](../../apps/api/src/auth/token-checks.ts#L16-L22)) is bounded at 5,000 entries and evicts the oldest-inserted entry first, so memory cannot grow without limit.
+The tiny `TtlCache` ([token-checks.ts](../../apps/api/src/auth/token-checks.ts)) is bounded at 5,000 entries and evicts the oldest-inserted entry first, so memory cannot grow without limit. TTLs must be non-negative integers; malformed values fail closed instead of creating an entry that never expires.
 
 **Trade-off to explain in an interview:** local JWT verification is fast and highly available but blind to early revocation. Introspection shortens the blind window to 30 s at the cost of an online dependency, softened by the cache and the timeout.
 
@@ -81,13 +82,14 @@ Test: [auth-hardening.spec.ts#L41](../../apps/api/test/auth-hardening.spec.ts#L4
 
 **Problem:** roles and queues in the token were frozen at login. If HR moves someone out of the payments team at 11:00, their token still says `queues: [payments]` until it expires.
 
-**Solution:** optionally ask the bank's entitlement service ([token-checks.ts#L57-L74](../../apps/api/src/auth/token-checks.ts#L57-L74)):
+**Solution:** optionally ask the bank's entitlement service ([token-checks.ts](../../apps/api/src/auth/token-checks.ts)). Results are cached locally and, when `REDIS_URL` is configured, in the shared Redis namespace under `REDIS_KEY_PREFIX`:
 
 ```ts
 const response = await fetch(`${url}?subject=${encodeURIComponent(subject)}`, { headers: ..., signal: AbortSignal.timeout(3000) });
 if (response.status === 404) throw new UnauthorizedException('No entitlements are recorded for this user');
 const value = (await response.json()) as EntitlementOverride;   // { roles?, queues?, branch?, department?, legal_entity?, country? }
-entitlementCache.set(subject, value, Number(process.env.ENTITLEMENT_CACHE_SECONDS ?? 60));
+const cacheSeconds = Number(process.env.ENTITLEMENT_CACHE_SECONDS ?? 60);
+entitlementCache.set(subject, value, cacheSeconds);              // TtlCache rejects malformed TTLs
 ```
 
 - Fields the service returns **override** the token, and omitted fields fall back to the token ([auth.guard.ts#L87-L107](../../apps/api/src/auth/auth.guard.ts#L87-L107) uses `override?.x ?? token.x`).
@@ -107,9 +109,11 @@ Test: [auth-hardening.spec.ts#L49](../../apps/api/test/auth-hardening.spec.ts#L4
 export function assertStepUp(user: UserContext, action: string): void {
   if (user.serviceIdentity) return;
   const maxAge = Number(process.env.STEP_UP_MAX_AGE_SECONDS ?? 0); const acrValues = list(process.env.STEP_UP_ACR_VALUES);
-  if (!maxAge && !acrValues.length) return;
+  const validMaxAge = Number.isFinite(maxAge) && maxAge >= 0 ? maxAge : -1;
+  if (!validMaxAge && !acrValues.length) return;
   const strongEnough = acrValues.length > 0 && user.acr !== undefined && acrValues.includes(user.acr);
-  const recentEnough = maxAge > 0 && user.authTime !== undefined && Date.now() / 1000 - user.authTime <= maxAge;
+  const age = user.authTime === undefined ? -1 : Date.now() / 1000 - user.authTime;
+  const recentEnough = validMaxAge > 0 && age >= 0 && age <= validMaxAge;
   if (!strongEnough && !recentEnough) throw new ForbiddenException({ statusCode: 403, error: 'Forbidden', code: 'step_up_required', message: `Please sign in again to ${action}.` });
 }
 ```
@@ -123,7 +127,7 @@ Read it as: **either a recent login OR a strong login is enough.**
 | `MAX_AGE=3600` | logged in 3 h ago | **403 step_up_required** |
 | `ACR_VALUES=mfa` | `acr=mfa`, logged in 3 h ago | allowed (strong enough) |
 | both | `acr=pwd`, 3 h ago | **403** |
-| any | service identity | allowed (a robot can't answer a login prompt) |
+| any | token whose accepted roles are all service roles | allowed (a robot can't answer a login prompt) |
 
 ### Where step-up is required
 
@@ -138,6 +142,10 @@ Read it as: **either a recent login OR a strong login is enough.**
 
 ### Why a structured error `code`
 The browser must tell "you are not allowed" apart from "you are allowed, but sign in again". A machine-readable `code: 'step_up_required'` lets [api.ts#L74](../../apps/web/src/api.ts#L74) raise the banner without parsing English messages.
+
+### Service identity boundary
+
+`serviceIdentity` is true only when every accepted role is a service role. A token that mixes a human role such as `supervisor` with a service role such as `attachment-scanner` still needs human organizational claims and does not receive the service-identity step-up exemption.
 
 ### Where `auth_time` and `acr` come from
 The guard copies them from the verified token into `UserContext` ([auth.guard.ts#L131-L133](../../apps/api/src/auth/auth.guard.ts#L131-L133)). The browser's re-login uses `max_age: 0` ([auth.ts#L39](../../apps/web/src/auth.ts#L39)), which forces the IdP to re-prompt and issue a new `auth_time`.
@@ -156,6 +164,7 @@ Tests: [auth-hardening.spec.ts#L56-L76](../../apps/api/test/auth-hardening.spec.
 | `DATABASE_URL` contains the dev password | Default credentials |
 | Object storage secret, `EMAIL_REFERENCE_SECRET`, `UPLOAD_LINK_SECRET`, introspection secret start with `local-` | Development secrets are in the repository |
 | `AUTH_ALLOWED_CLIENTS` empty | Tokens for any app would be accepted |
+| Auth cache or step-up duration is malformed or above 86,400 seconds | The process refuses to start instead of silently using unsafe timing behavior |
 | `AUDIT_REQUIRE_RESTRICTED_DB_ROLE` not `true` | The app might run as an account that can rewrite the audit trail |
 
 It lists **every** problem at once, so an operator fixes them in one go, not one per restart. `ALLOW_DEV_SETTINGS=true` is the escape hatch for the local container stack only. Tests: [production-safety.spec.ts#L3-L19](../../apps/api/test/production-safety.spec.ts#L3).
@@ -170,7 +179,7 @@ It lists **every** problem at once, so an operator fixes them in one go, not one
 |---|---|---|
 | Logger redacts `authorization` and `cookie` headers | [main.ts#L15](../../apps/api/src/main.ts#L15) | Tokens never end up in logs |
 | CORS allow-list, `authorization` header allowed only from listed origins | [main.ts#L22](../../apps/api/src/main.ts#L22) | Another website cannot call our API from a victim's browser |
-| Rate limit 600/min per client | [main.ts#L18](../../apps/api/src/main.ts#L18) | Slows down token-guessing and flooding |
+| Rate limit 600/min per client | [main.ts](../../apps/api/src/main.ts) and [RedisRateLimitStore](../../apps/api/src/rate-limit/redis-rate-limit.store.ts) | Shared through Redis when configured; fails open if Redis is unavailable |
 | SSE stream closes at token `exp` | [live-events.controller.ts#L31-L33](../../apps/api/src/live/live-events.controller.ts#L31-L33) | A long-lived connection cannot outlive its credential |
 | Max 5 SSE streams per subject | [live-events.service.ts#L56-L58](../../apps/api/src/live/live-events.service.ts#L56-L58) | One stolen token cannot open hundreds of streams |
 
@@ -252,6 +261,10 @@ OIDC_ISSUER=https://idp.bank.example/realms/staff
 OIDC_AUDIENCE=bank-case-api
 OIDC_JWKS_URI=https://idp.bank.example/realms/staff/protocol/openid-connect/certs
 
+# Optional shared cache for introspection, entitlements and other short-lived read models.
+REDIS_URL=rediss://redis.bank.example:6380
+REDIS_KEY_PREFIX=bank-case:production
+
 # Exact comma-separated OAuth client IDs accepted by this API.
 AUTH_ALLOWED_CLIENTS=bank-case-web,intake-gateway
 
@@ -277,6 +290,7 @@ STEP_UP_ACR_VALUES=mfa
 |---|---|---|
 | `AUTH_ALLOWED_CLIENTS` | Splits on commas, trims whitespace and compares exact strings | Set it explicitly. Include every real browser or machine client that should call this API, and no others. |
 | `AUTH_INTROSPECTION_*` | Uses HTTP Basic authentication and posts the token as form data | Use a dedicated confidential client, rotate its secret, and keep the endpoint on a private or authenticated network path where possible. |
+| `REDIS_URL` / `REDIS_KEY_PREFIX` | Shared second-level cache for external auth checks when configured | Use TLS/ACLs; keep a unique prefix per environment. Redis is optional and never replaces JWT verification or the IdP. |
 | `AUTH_INTROSPECTION_CACHE_SECONDS` | Controls both positive and negative active results | Keep the value short enough for the bank's revocation requirement. A longer value improves availability but extends the revocation window. |
 | `AUTH_INTROSPECTION_FAIL_OPEN` | Only the exact string `true` allows lookup failures to pass | Keep `false` or unset for production unless the bank has explicitly accepted the outage risk. |
 | `ENTITLEMENT_TOKEN` | Sent as a Bearer token to the entitlement service | Treat it as a service credential; do not reuse an end-user access token. |
@@ -290,6 +304,7 @@ STEP_UP_ACR_VALUES=mfa
 - `AUTH_ALLOWED_CLIENTS` is an exact allow-list. `bank-case-web` and `bank-case-web-prod` are different values. The helper prefers `azp`; it uses `client_id` only when `azp` is not a string. If `azp` is present but wrong, a permitted `client_id` does not rescue the token.
 - `AUTH_INTROSPECTION_URL` and `ENTITLEMENT_URL` are opt-in. Without them, the API relies on the signed JWT and its expiry for those two controls.
 - A value of `AUTH_INTROSPECTION_CACHE_SECONDS=0` or `ENTITLEMENT_CACHE_SECONDS=0` effectively disables useful caching because entries expire immediately. This is useful in tests, but usually creates unnecessary dependency traffic in production.
+- Authentication cache and step-up duration settings must be integer seconds from 0 through 86,400 in production. Invalid values are rejected at startup; both the local cache and Redis writes refuse malformed TTLs at runtime.
 - `STEP_UP_MAX_AGE_SECONDS` and `STEP_UP_ACR_VALUES` are independent. Either one can satisfy step-up. If both are set, the user needs a recent login **or** an accepted `acr` value.
 - Step-up is not enabled merely because a sensitive method calls `PolicyService.assertStepUp`. At least one `STEP_UP_*` setting must be configured. Production configuration should make this explicit.
 
@@ -297,12 +312,14 @@ STEP_UP_ACR_VALUES=mfa
 
 ## 9. Cache behavior and multi-instance deployments
 
-The optional checks use small in-memory TTL caches implemented by `TtlCache` ([token-checks.ts#L16-L22](../../apps/api/src/auth/token-checks.ts#L16-L22)). They are intentionally bounded, but they are not a shared Redis cache.
+The optional checks use a two-level cache. A bounded `TtlCache` ([token-checks.ts](../../apps/api/src/auth/token-checks.ts)) serves local hits. When `REDIS_URL` is configured, `RedisCacheService` is checked first so all API replicas share introspection and entitlement results. A Redis miss or outage falls through to the authoritative IdP/entitlement service; Redis never decides access by itself.
 
 | Cache | Key | Default max entries | Default TTL | What is cached |
 |---|---|---:|---:|---|
-| Introspection | SHA-256 digest of the raw token | 5,000 | 30 seconds | `active: true` or `active: false` |
-| Entitlements | Verified subject (`sub`) | 2,000 | 60 seconds | The entitlement override object |
+| Local introspection | SHA-256 digest of the raw token | 5,000 | 30 seconds | `active: true` or `active: false` |
+| Shared introspection | Hashed issuer, audience and token | Redis | 30 seconds | `{ active }` |
+| Local entitlements | Hashed issuer, audience and subject | 2,000 | 60 seconds | The entitlement override object or a negative result |
+| Shared entitlements | Hashed issuer, audience and subject | Redis | 60 seconds | `{ found, value }` or `{ found: false }` |
 
 ### Why the introspection key is hashed
 
@@ -317,11 +334,11 @@ The token is a bearer credential. A raw token in a cache key could leak through 
 
 ### What this means with multiple API replicas
 
-Each Node.js process has its own cache. If a bank runs five API replicas, a revocation or entitlement change may remain cached on each replica until that replica's TTL expires. There is no cross-replica invalidation message in this implementation.
+With `REDIS_URL`, replicas reuse the same short-lived external-check result, so an IdP or entitlement service does not receive one cold-cache call per pod. A local cache may still answer before Redis is consulted when it was populated from a shared result, but its TTL is bounded by the same configured window. Redis loss falls through to the source service and does not grant access.
 
-This gives a bounded **per-replica** staleness window, not a mathematically instantaneous global revocation guarantee. If the bank needs immediate invalidation, use a shorter TTL or add a shared invalidation mechanism rather than assuming that a local in-memory cache is distributed.
+Without Redis, each Node.js process has its own bounded cache. A revocation or entitlement change can therefore remain cached independently on each replica until its local TTL expires. Neither mode provides mathematically instantaneous global revocation; use a shorter TTL or an explicit invalidation event when the bank requires that guarantee.
 
-Restarts clear both caches. A restart therefore removes cached permissions, but it also causes a temporary increase in calls to the IdP and entitlement service as the caches warm up.
+Restarts clear the local cache. Redis-backed entries survive a pod restart until their TTL, avoiding a synchronized cold start while remaining short-lived.
 
 ### Availability trade-off
 
@@ -389,7 +406,7 @@ Anyone holding a valid bearer token can present it until it expires or the IdP m
 
 ### Revocation is bounded, not instantaneous
 
-With the default 30-second introspection cache, a token that was active when cached can remain accepted on that replica until the cache entry expires. The bank must choose the TTL based on its incident and account-disablement requirements.
+With the default 30-second introspection cache, a token that was active when cached can remain accepted until the shared Redis entry—or the local fallback entry when Redis is absent—expires. The bank must choose the TTL based on its incident and account-disablement requirements.
 
 ### Live entitlements do not replace resource authorisation
 

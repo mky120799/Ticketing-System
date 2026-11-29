@@ -27,7 +27,7 @@ Administrators can edit configuration but **cannot read cases**. That's separati
 
 ## 30-second answer
 
-> Configuration is domain data. Every write checks `configuration:write`, validates the key format, checks that referenced queues and categories exist, are active and belong to the administrator's legal entity and country, records the previous row in the audit event, upserts, and enqueues a change event, all in one transaction. The things that use configuration (ticket creation, intake, assignment) re-validate it at use time, so a stale dropdown can never bypass a rule. A Redis cache holds the staff template list for 30 seconds and is invalidated on save.
+> Configuration is domain data. Every write checks `configuration:write`, validates the key format, checks that referenced queues and categories exist, are active and belong to the administrator's legal entity and country, records the previous row in the audit event, upserts, and enqueues a change event, all in one transaction. The things that use configuration (ticket creation, intake, assignment) re-validate it at use time, so a stale dropdown can never bypass a rule. Redis provides optional 30-second read-through caches for queues, categories, SLA policies, active template metadata and compliance configuration; successful writes invalidate the affected keys, including old and new scope keys when configuration moves.
 
 ## Related
 

@@ -196,7 +196,7 @@ Both must say yes. A missing IdP origin in CSP breaks sign-in; a missing portal 
 | Setting | Meaning | Why it matters behind an ingress |
 |---|---|---|
 | `TRUST_PROXY=true` (chart default) | Fastify reads the client IP from `X-Forwarded-For`. | Without it, every request appears to come from the ingress pod's IP, so the per-IP rate limit would throttle **everyone together**. Only enable behind a trusted proxy that sets the header; otherwise clients could spoof it. |
-| `RATE_LIMIT_PER_MINUTE` (600) | Per client IP, per pod, in memory. | `/v1/health`, `/v1/metrics` and `/v1/events/stream` are exempt ([main.ts#L18](../../apps/api/src/main.ts#L18)). With N pods the effective limit is up to N × 600; put the real limit at the gateway. |
+| `RATE_LIMIT_PER_MINUTE` (600) | Per client IP, shared through the Redis-backed store when `REDIS_URL` is set; otherwise per pod. | `/v1/health`, `/v1/metrics` and `/v1/events/stream` are exempt ([main.ts](../../apps/api/src/main.ts)). Use unique rate-limit key prefixes per environment, and keep a gateway limit as an outer control. |
 | `MAX_BODY_BYTES` (1 MiB) vs `proxy-body-size` (2m) | The app's cap is the stricter one. | The proxy cap stops abuse earlier and cheaply; the app cap is the authoritative one. |
 
 ---

@@ -41,6 +41,8 @@ Guard 401s happen **before** interceptors, so they aren't in these metrics. Edge
 | `communications{status}` | messages per delivery state | queued not draining; failed > 0 |
 | `attachments_pending_scan` / `attachments_oldest_pending_scan_seconds` | scan backlog and its age | oldest > 15 min: scanner down |
 | `live_event_streams` | SSE connections on this instance | capacity |
+| `redis_cache_configured` / `redis_cache_ready` / `redis_cache_disabled` | Redis cache configuration, connection readiness and temporary cooldown state | Redis unexpectedly absent, unavailable or repeatedly failing |
+| `redis_cache_operations{operation}` | Cache hits, misses, errors, writes, deletes, sliding-window checks and blocks since process start | Error rate or an unexpected miss/error shift |
 | `audit_chain_valid` (1/0), `audit_chain_verified_sequence`, `audit_chain_last_verified_timestamp_seconds` | integrity status | invalid, or no verification for 3 h |
 | `audit_runtime_role_safe` (1/0) | app DB role can't tamper | unsafe |
 | Node defaults (`collectDefaultMetrics`) | heap, event loop lag, GC | |

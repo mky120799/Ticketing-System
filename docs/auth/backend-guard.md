@@ -51,8 +51,8 @@ export class AuthGuard implements CanActivate {
 | [50-51](../../apps/api/src/auth/auth.guard.ts#L50-L51) | `!this.issuer \|\| !this.audience` | Refuse if not configured | Fail closed, never "accept anything" |
 | [53-57](../../apps/api/src/auth/auth.guard.ts#L53-L57) | `jwtVerify(token, jwks, { issuer, audience, algorithms })` | Verify signature + `iss` + `aud` + `exp`/`nbf` + algorithm | The core cryptographic check |
 | [58](../../apps/api/src/auth/auth.guard.ts#L58) | `assertAllowedClient(payload)` | Check `azp`/`client_id` against an allow-list | Token issued by the right IdP but to the wrong app is refused |
-| [59](../../apps/api/src/auth/auth.guard.ts#L59) | `assertTokenActive(token)` | Optional RFC 7662 introspection | Catch revocation before `exp` |
-| [60-65](../../apps/api/src/auth/auth.guard.ts#L60-L65) | `toUserContext(payload, await lookupEntitlements(sub))` | Optional live entitlements, then normalise | Role/queue changes apply within a minute |
+| [59](../../apps/api/src/auth/auth.guard.ts#L59) | `assertTokenActive(token, auth-cache-options)` | Optional RFC 7662 introspection, cached locally and in Redis when configured | Catch revocation before `exp` without making Redis authoritative |
+| [60-65](../../apps/api/src/auth/auth.guard.ts#L60-L65) | `toUserContext(payload, await lookupEntitlements(sub, auth-cache-options))` | Optional live entitlements, cached locally and in Redis when configured, then normalise | Role/queue changes apply within a minute across replicas |
 | [66-71](../../apps/api/src/auth/auth.guard.ts#L66-L71) | `requestContext.getStore()` | Copy `jti`, `acr`, `auth_time` into the per-request audit context | Every audit event later records how strongly the actor logged in |
 | [72-74](../../apps/api/src/auth/auth.guard.ts#L72-L74) | `request.correlationId = header ?? randomUUID()` | Accept or create a correlation ID | Traceability across logs/audit/outbox |
 | [75](../../apps/api/src/auth/auth.guard.ts#L75) | `return true` | Let Nest call the controller | |
@@ -88,10 +88,11 @@ const { payload } = await jwtVerify(rawToken, this.jwks, {
 });
 
 assertAllowedClient(payload);
-await assertTokenActive(rawToken);
+await assertTokenActive(rawToken, { cache: this.cache, issuer: this.issuer, audience: this.audience, expiresAt: payload.exp });
 
 const entitlementOverride = await lookupEntitlements(
   typeof payload.sub === "string" ? payload.sub : "",
+  { cache: this.cache, issuer: this.issuer, audience: this.audience, expiresAt: payload.exp },
 );
 
 request.user = this.toUserContext(payload, entitlementOverride);

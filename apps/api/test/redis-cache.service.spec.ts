@@ -4,6 +4,7 @@ import type { UserContext } from '../src/auth/user-context.js';
 import { RedisCacheService } from '../src/cache/redis-cache.service.js';
 import { ComplianceService } from '../src/compliance/compliance.service.js';
 import { CaseConfigurationService } from '../src/configuration/configuration.service.js';
+import { PortalService } from '../src/portal/portal.service.js';
 
 function createMemoryCache() {
   const store = new Map<string, unknown>();
@@ -42,6 +43,7 @@ describe('RedisCacheService', () => {
     await expect(cache.setJson('bad-ttl', {}, Number.NaN)).rejects.toThrow(RangeError);
     await expect(cache.getOrSetJson('computed', 30, async () => [{ ok: true }])).resolves.toEqual([{ ok: true }]);
     await expect(cache.delete('key')).resolves.toBeUndefined();
+    await expect(cache.consumeSlidingWindow('portal-rate-limit:requests:test', 10, 3600, 'member-1')).resolves.toBeNull();
     await expect(cache.onModuleDestroy()).resolves.toBeUndefined();
   });
 
@@ -139,5 +141,25 @@ describe('Configuration & Compliance Redis caching', () => {
 
     await compliance.upsertHoliday(user, '2026-01-26', 'Australia Day', 'corr-5');
     expect(store.has('compliance:holidays:AU:v1')).toBe(false);
+  });
+});
+
+describe('Portal Redis sliding-window limits', () => {
+  it('blocks from the shared counter without querying PostgreSQL', async () => {
+    const cache = { consumeSlidingWindow: jest.fn(async () => ({ allowed: false, count: 10 })) };
+    const portal = new PortalService({} as never, {} as never, {} as never, cache as never);
+    const databaseCount = jest.fn(async () => 0);
+
+    await expect(portal.assertCustomerLimit('PORTAL-customer-1', 'requests', 10, databaseCount)).rejects.toMatchObject({ getStatus: expect.any(Function) });
+    expect(databaseCount).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the database when Redis is unavailable', async () => {
+    const cache = { consumeSlidingWindow: jest.fn(async () => null) };
+    const portal = new PortalService({} as never, {} as never, {} as never, cache as never);
+    const databaseCount = jest.fn(async () => 2);
+
+    await expect(portal.assertCustomerLimit('PORTAL-customer-1', 'uploads', 20, databaseCount)).resolves.toBeUndefined();
+    expect(databaseCount).toHaveBeenCalledTimes(1);
   });
 });
