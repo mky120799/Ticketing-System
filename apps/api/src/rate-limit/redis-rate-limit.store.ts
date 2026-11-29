@@ -1,8 +1,9 @@
 import { createClient, type RedisClientType } from 'redis';
+import type { RouteOptions } from 'fastify';
 
 type RateLimitCallback = (error: Error | null, result?: { current: number; ttl: number }) => void;
 type RouteInfo = { method?: string; url?: string };
-type ChildOptions = { routeInfo?: RouteInfo; continueExceeding?: boolean; exponentialBackoff?: boolean };
+type ChildOptions = RouteOptions & { path: string; prefix: string; routeInfo?: RouteInfo };
 
 const LUA_INCREMENT = `
   local key = KEYS[1]
@@ -29,7 +30,7 @@ const LUA_READ = `
 export class RedisRateLimitStore {
   private static client: RedisClientType | null = null;
   private static connecting: Promise<void> | null = null;
-  private readonly keyPrefix: string;
+  private keyPrefix: string;
 
   constructor(options?: unknown) {
     const configuredPrefix = process.env.REDIS_RATE_LIMIT_KEY_PREFIX?.trim();
