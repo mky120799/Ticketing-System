@@ -37,6 +37,15 @@ export class RedisCacheService implements OnModuleDestroy {
     }
   }
 
+  /** Reads `key` from Redis or computes, stores (with TTL), and returns `load()`. */
+  async getOrSetJson<T>(key: string, ttlSeconds: number, load: () => Promise<T>): Promise<T> {
+    const cached = await this.getJson<T>(key);
+    if (cached !== null) return cached;
+    const value = await load();
+    await this.setJson(key, value, ttlSeconds);
+    return value;
+  }
+
   async delete(key: string): Promise<void> {
     if (!(await this.ready())) return;
     try {

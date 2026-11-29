@@ -10,7 +10,11 @@ import type { UpsertSlaPolicyDto } from './sla-policy.dto.js';
 import type { UpsertCommunicationTemplateDto } from './communication-template.dto.js';
 import { RedisCacheService } from '../cache/redis-cache.service.js';
 
+const CONFIG_CACHE_TTL_SECONDS = 30;
 const COMMUNICATION_TEMPLATES_CACHE_KEY = 'configuration:communication-templates:v1';
+const SLA_POLICIES_CACHE_KEY = 'configuration:sla-policies:v1';
+const queuesCacheKey = (legalEntity: string, country: string) => `configuration:queues:${legalEntity}:${country}:v1`;
+const categoriesCacheKey = (legalEntity: string, country: string) => `configuration:categories:${legalEntity}:${country}:v1`;
 
 @Injectable()
 export class CaseConfigurationService {
@@ -24,8 +28,10 @@ export class CaseConfigurationService {
   /** Administrator view of every SLA policy, for the configuration screen. */
   async listSlaPolicies(user: UserContext): Promise<unknown[]> {
     this.policy.assertPermission(user, 'configuration:write');
-    const result = await this.db.query<{ policy_key: string; priority: string; first_response_minutes: number; resolution_minutes: number; active: boolean; calendar: string; pause_while_pending_customer: boolean }>('SELECT policy_key,priority,first_response_minutes,resolution_minutes,active,calendar,pause_while_pending_customer FROM sla_policies ORDER BY policy_key, array_position(ARRAY[\'low\',\'normal\',\'high\',\'critical\'], priority)');
-    return result.rows.map((r) => ({ policyKey: r.policy_key, priority: r.priority, firstResponseMinutes: r.first_response_minutes, resolutionMinutes: r.resolution_minutes, active: r.active, calendar: r.calendar, pauseWhilePendingCustomer: r.pause_while_pending_customer }));
+    return this.cache.getOrSetJson(SLA_POLICIES_CACHE_KEY, CONFIG_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ policy_key: string; priority: string; first_response_minutes: number; resolution_minutes: number; active: boolean; calendar: string; pause_while_pending_customer: boolean }>('SELECT policy_key,priority,first_response_minutes,resolution_minutes,active,calendar,pause_while_pending_customer FROM sla_policies ORDER BY policy_key, array_position(ARRAY[\'low\',\'normal\',\'high\',\'critical\'], priority)');
+      return result.rows.map((r) => ({ policyKey: r.policy_key, priority: r.priority, firstResponseMinutes: r.first_response_minutes, resolutionMinutes: r.resolution_minutes, active: r.active, calendar: r.calendar, pauseWhilePendingCustomer: r.pause_while_pending_customer }));
+    });
   }
 
   /** Administrator view of every template including inactive ones and their wording. */
@@ -36,23 +42,27 @@ export class CaseConfigurationService {
   }
 
   async queues(user: UserContext): Promise<unknown[]> {
-    const result = await this.db.query<{ queue_key: string; department: string }>('SELECT queue_key,department FROM case_queues WHERE queue_key=ANY($1::text[]) AND legal_entity=$2 AND country=$3 AND active=true ORDER BY queue_key', [user.queues, user.legalEntity, user.country]);
-    return result.rows.map(({ queue_key, department }) => ({ queue: queue_key, department }));
+    const all = await this.cache.getOrSetJson(queuesCacheKey(user.legalEntity, user.country), CONFIG_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ queue_key: string; department: string }>('SELECT queue_key,department FROM case_queues WHERE legal_entity=$1 AND country=$2 AND active=true ORDER BY queue_key', [user.legalEntity, user.country]);
+      return result.rows.map(({ queue_key, department }) => ({ queue: queue_key, department }));
+    });
+    return all.filter((row) => user.queues.includes(row.queue));
   }
 
   async categories(user: UserContext): Promise<unknown[]> {
-    const result = await this.db.query<{ category_key: string; default_queue: string }>('SELECT c.category_key,c.default_queue FROM ticket_categories c JOIN case_queues q ON q.queue_key=c.default_queue WHERE c.active=true AND q.queue_key=ANY($1::text[]) AND q.legal_entity=$2 AND q.country=$3 AND q.active=true ORDER BY c.category_key', [user.queues, user.legalEntity, user.country]);
-    return result.rows.map(({ category_key, default_queue }) => ({ category: category_key, defaultQueue: default_queue }));
+    const all = await this.cache.getOrSetJson(categoriesCacheKey(user.legalEntity, user.country), CONFIG_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ category_key: string; default_queue: string }>('SELECT c.category_key,c.default_queue FROM ticket_categories c JOIN case_queues q ON q.queue_key=c.default_queue WHERE c.active=true AND q.legal_entity=$1 AND q.country=$2 AND q.active=true ORDER BY c.category_key', [user.legalEntity, user.country]);
+      return result.rows.map(({ category_key, default_queue }) => ({ category: category_key, defaultQueue: default_queue }));
+    });
+    return all.filter((row) => user.queues.includes(row.defaultQueue));
   }
 
   async communicationTemplates(user: UserContext): Promise<unknown[]> {
     if (!this.policy.has(user, 'ticket:read') && !this.policy.has(user, 'configuration:write')) throw new ForbiddenException('Permission denied');
-    const cached = await this.cache.getJson<unknown[]>(COMMUNICATION_TEMPLATES_CACHE_KEY);
-    if (cached) return cached;
-    const result = await this.db.query<{ template_key: string; channel: string; active: boolean; requires_approval: boolean }>('SELECT template_key,channel,active,requires_approval FROM communication_templates WHERE active=true ORDER BY template_key');
-    const templates = result.rows.map(({ template_key, channel, active, requires_approval }) => ({ templateKey: template_key, channel, active, requiresApproval: requires_approval }));
-    await this.cache.setJson(COMMUNICATION_TEMPLATES_CACHE_KEY, templates, 30);
-    return templates;
+    return this.cache.getOrSetJson(COMMUNICATION_TEMPLATES_CACHE_KEY, CONFIG_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ template_key: string; channel: string; active: boolean; requires_approval: boolean }>('SELECT template_key,channel,active,requires_approval FROM communication_templates WHERE active=true ORDER BY template_key');
+      return result.rows.map(({ template_key, channel, active, requires_approval }) => ({ templateKey: template_key, channel, active, requiresApproval: requires_approval }));
+    });
   }
 
   async upsertQueue(user: UserContext, queueKey: string, dto: UpsertQueueDto, correlationId: string): Promise<unknown> {
@@ -69,17 +79,25 @@ export class CaseConfigurationService {
       await this.outbox.enqueue(client, { eventType: 'configuration.queue_changed', aggregateType: 'queue', aggregateId: queueKey, correlationId, payload: { queue: queueKey, department: dto.department, legalEntity: dto.legalEntity, country: dto.country, active: dto.active } });
       const row = result.rows[0];
       return { queue: row.queue_key, department: row.department, legalEntity: row.legal_entity, country: row.country, active: row.active };
+    }).then(async (result) => {
+      await Promise.all([
+        this.cache.delete(queuesCacheKey(dto.legalEntity, dto.country)),
+        this.cache.delete(categoriesCacheKey(dto.legalEntity, dto.country)),
+      ]);
+      return result;
     });
   }
 
   async upsertCategory(user: UserContext, categoryKey: string, dto: UpsertCategoryDto, correlationId: string): Promise<unknown> {
     this.policy.assertPermission(user, 'configuration:write');
     this.assertKey(categoryKey, 80);
+    let scope: { legal_entity: string; country: string } | undefined;
     return this.db.transaction(async (client) => {
       const previous = await this.audit.previous(client, 'ticket_categories', 'category_key=$1', [categoryKey]);
       const queue = await client.query<{ legal_entity: string; country: string }>('SELECT legal_entity,country FROM case_queues WHERE queue_key=$1', [dto.defaultQueue]);
       if (!queue.rows[0]) throw new ConflictException('Default queue does not exist');
-      this.assertScope(user, queue.rows[0].legal_entity, queue.rows[0].country);
+      scope = queue.rows[0];
+      this.assertScope(user, scope.legal_entity, scope.country);
       if (dto.regulatoryProfile) {
         const profile = await client.query('SELECT 1 FROM regulatory_profiles WHERE profile_key=$1 AND active=true AND jurisdiction=$2', [dto.regulatoryProfile, user.country]);
         if (!profile.rowCount) throw new ConflictException('Regulatory profile does not exist, is inactive, or belongs to another jurisdiction');
@@ -96,6 +114,9 @@ export class CaseConfigurationService {
       await this.outbox.enqueue(client, { eventType: 'configuration.category_changed', aggregateType: 'category', aggregateId: categoryKey, correlationId, payload: { category: categoryKey, defaultQueue: dto.defaultQueue, active: dto.active } });
       const row = result.rows[0];
       return { category: row.category_key, defaultQueue: row.default_queue, active: row.active };
+    }).then(async (result) => {
+      if (scope) await this.cache.delete(categoriesCacheKey(scope.legal_entity, scope.country));
+      return result;
     });
   }
 
@@ -113,6 +134,9 @@ export class CaseConfigurationService {
       await this.outbox.enqueue(client, { eventType: 'configuration.sla_policy_changed', aggregateType: 'sla_policy', aggregateId: `${policyKey}:${priority}`, correlationId, payload: { policyKey, priority, firstResponseMinutes: dto.firstResponseMinutes, resolutionMinutes: dto.resolutionMinutes, active: dto.active } });
       const row = result.rows[0];
       return { policyKey: row.policy_key, priority: row.priority, firstResponseMinutes: row.first_response_minutes, resolutionMinutes: row.resolution_minutes, active: row.active };
+    }).then(async (result) => {
+      await this.cache.delete(SLA_POLICIES_CACHE_KEY);
+      return result;
     });
   }
 

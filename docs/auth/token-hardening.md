@@ -176,7 +176,269 @@ It lists **every** problem at once, so an operator fixes them in one go, not one
 
 ---
 
-## 7. Interview framing
+## 7. The complete decision sequence
+
+The controls are deliberately layered. Each layer answers a different question; passing one layer does not replace the others.
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API/AuthGuard
+  participant K as IdP JWKS
+  participant I as IdP introspection
+  participant E as Entitlement service
+  participant P as PolicyService
+  participant S as Application service
+
+  C->>A: Request + Authorization: Bearer token
+  A->>A: Check Bearer header and OIDC configuration
+  A->>K: Get public key selected by JWT kid
+  K-->>A: Public signing key
+  A->>A: Verify signature, issuer, audience, algorithm and time claims
+  A->>A: Check azp/client_id allow-list
+  opt AUTH_INTROSPECTION_URL configured
+    A->>I: Ask whether the token is active
+    I-->>A: active=true/false
+  end
+  opt ENTITLEMENT_URL configured
+    A->>E: Look up subject's current entitlements
+    E-->>A: Roles, queues and organisational scope
+  end
+  A->>A: Build request.user: UserContext
+  A->>P: Authenticated user + requested operation
+  P->>S: Permission and resource scope allowed
+  S-->>C: Response
+```
+
+The request is rejected with **401 Unauthorized** if the caller cannot prove a valid identity. It can still be rejected with **403 Forbidden** after authentication if the identity lacks permission or needs step-up authentication. This distinction is important:
+
+| Question | Component | Typical result |
+|---|---|---|
+| Was a valid token presented? | `AuthGuard` | 401 if no |
+| Is the token for an expected application? | `assertAllowedClient` | 401 if no |
+| Does the IdP still consider it active? | `assertTokenActive` | 401 if no |
+| Does the bank know the user and their current scope? | `lookupEntitlements` + `toUserContext` | 401 if no |
+| Can this role perform this operation? | `PolicyService` | 403 if no |
+| Does this operation need a fresh or stronger login? | `assertStepUp` | 403 with `step_up_required` |
+| Is the user allowed to access this particular ticket? | `assertTicketAccess` | 403 if no |
+
+Authentication therefore happens before the controller, while authorisation remains in the service layer where the application can load the actual ticket and evaluate its queue, branch, entity, country, owner and sensitivity. See [authorization policy](authorization-policy.md) for that second boundary.
+
+### The exact order inside `AuthGuard.canActivate`
+
+The order in [auth.guard.ts#L45-L79](../../apps/api/src/auth/auth.guard.ts#L45-L79) is security-relevant:
+
+1. The header is checked before any JWT processing.
+2. `jwtVerify` proves the token was signed by the configured IdP and is intended for this API.
+3. The client allow-list is checked against the verified payload.
+4. Optional introspection checks revocation or account/session status.
+5. Optional entitlements are loaded using the verified `sub`, never a user ID supplied separately by the caller.
+6. `toUserContext` filters and validates claims before putting anything on `request.user`.
+7. Audit metadata and correlation data are attached.
+8. Only then does the controller run.
+
+The raw bearer token is not passed to controllers or application services. It is used for verification and, when enabled, sent to the introspection endpoint. Services receive the normalised `UserContext` instead.
+
+---
+
+## 8. Configuration reference
+
+The following is a safe production-oriented shape. Values in angle brackets must come from a secret manager or deployment configuration; they must not be committed to the repository.
+
+```dotenv
+NODE_ENV=production
+
+OIDC_ISSUER=https://idp.bank.example/realms/staff
+OIDC_AUDIENCE=bank-case-api
+OIDC_JWKS_URI=https://idp.bank.example/realms/staff/protocol/openid-connect/certs
+
+# Exact comma-separated OAuth client IDs accepted by this API.
+AUTH_ALLOWED_CLIENTS=bank-case-web,intake-gateway
+
+# Optional but recommended when early revocation is required.
+AUTH_INTROSPECTION_URL=https://idp.bank.example/realms/staff/protocol/openid-connect/token/introspect
+AUTH_INTROSPECTION_CLIENT_ID=<introspection-client-id>
+AUTH_INTROSPECTION_CLIENT_SECRET=<secret-manager-value>
+AUTH_INTROSPECTION_CACHE_SECONDS=30
+AUTH_INTROSPECTION_FAIL_OPEN=false
+
+# Optional current entitlement source.
+ENTITLEMENT_URL=https://entitlements.bank.example/api/v1/subjects
+ENTITLEMENT_TOKEN=<secret-manager-value>
+ENTITLEMENT_CACHE_SECONDS=60
+ENTITLEMENT_FAIL_OPEN=false
+
+# Sensitive actions require a recent login or one of the accepted authentication levels.
+STEP_UP_MAX_AGE_SECONDS=900
+STEP_UP_ACR_VALUES=mfa
+```
+
+| Setting | How the code reads it | Secure deployment guidance |
+|---|---|---|
+| `AUTH_ALLOWED_CLIENTS` | Splits on commas, trims whitespace and compares exact strings | Set it explicitly. Include every real browser or machine client that should call this API, and no others. |
+| `AUTH_INTROSPECTION_*` | Uses HTTP Basic authentication and posts the token as form data | Use a dedicated confidential client, rotate its secret, and keep the endpoint on a private or authenticated network path where possible. |
+| `AUTH_INTROSPECTION_CACHE_SECONDS` | Controls both positive and negative active results | Keep the value short enough for the bank's revocation requirement. A longer value improves availability but extends the revocation window. |
+| `AUTH_INTROSPECTION_FAIL_OPEN` | Only the exact string `true` allows lookup failures to pass | Keep `false` or unset for production unless the bank has explicitly accepted the outage risk. |
+| `ENTITLEMENT_TOKEN` | Sent as a Bearer token to the entitlement service | Treat it as a service credential; do not reuse an end-user access token. |
+| `ENTITLEMENT_CACHE_SECONDS` | Caches entitlements by subject | Set it to match how quickly role and queue changes must take effect. |
+| `ENTITLEMENT_FAIL_OPEN` | Only the exact string `true` falls back to JWT claims after a service error | Keep it disabled when the entitlement service is the source of truth for removals. |
+| `STEP_UP_MAX_AGE_SECONDS` | Compares the current epoch time with the token's numeric `auth_time` | Choose a period appropriate to the risk of the action; shorter is safer but prompts more often. |
+| `STEP_UP_ACR_VALUES` | Compares the token's `acr` string against a comma-separated list | Use values that the IdP actually issues for the required authentication strength, such as the bank's MFA level. |
+
+### Important configuration behavior
+
+- `AUTH_ALLOWED_CLIENTS` is an exact allow-list. `bank-case-web` and `bank-case-web-prod` are different values. The helper prefers `azp`; it uses `client_id` only when `azp` is not a string. If `azp` is present but wrong, a permitted `client_id` does not rescue the token.
+- `AUTH_INTROSPECTION_URL` and `ENTITLEMENT_URL` are opt-in. Without them, the API relies on the signed JWT and its expiry for those two controls.
+- A value of `AUTH_INTROSPECTION_CACHE_SECONDS=0` or `ENTITLEMENT_CACHE_SECONDS=0` effectively disables useful caching because entries expire immediately. This is useful in tests, but usually creates unnecessary dependency traffic in production.
+- `STEP_UP_MAX_AGE_SECONDS` and `STEP_UP_ACR_VALUES` are independent. Either one can satisfy step-up. If both are set, the user needs a recent login **or** an accepted `acr` value.
+- Step-up is not enabled merely because a sensitive method calls `PolicyService.assertStepUp`. At least one `STEP_UP_*` setting must be configured. Production configuration should make this explicit.
+
+---
+
+## 9. Cache behavior and multi-instance deployments
+
+The optional checks use small in-memory TTL caches implemented by `TtlCache` ([token-checks.ts#L16-L22](../../apps/api/src/auth/token-checks.ts#L16-L22)). They are intentionally bounded, but they are not a shared Redis cache.
+
+| Cache | Key | Default max entries | Default TTL | What is cached |
+|---|---|---:|---:|---|
+| Introspection | SHA-256 digest of the raw token | 5,000 | 30 seconds | `active: true` or `active: false` |
+| Entitlements | Verified subject (`sub`) | 2,000 | 60 seconds | The entitlement override object |
+
+### Why the introspection key is hashed
+
+The token is a bearer credential. A raw token in a cache key could leak through a heap dump, diagnostic endpoint or accidental debug output. The SHA-256 digest is enough to distinguish tokens while not being usable as an access credential. The raw token is still sent to the IdP's introspection endpoint when a cache entry is absent, which is required by RFC 7662; transport security and endpoint access controls remain important.
+
+### What happens on a cache hit
+
+- An active introspection result returns immediately without contacting the IdP.
+- An inactive introspection result immediately produces 401.
+- A cached entitlement object returns immediately without contacting the entitlement service.
+- Expired entries are removed when they are read. When the map reaches its maximum size, the oldest inserted entry is evicted before the new value is stored.
+
+### What this means with multiple API replicas
+
+Each Node.js process has its own cache. If a bank runs five API replicas, a revocation or entitlement change may remain cached on each replica until that replica's TTL expires. There is no cross-replica invalidation message in this implementation.
+
+This gives a bounded **per-replica** staleness window, not a mathematically instantaneous global revocation guarantee. If the bank needs immediate invalidation, use a shorter TTL or add a shared invalidation mechanism rather than assuming that a local in-memory cache is distributed.
+
+Restarts clear both caches. A restart therefore removes cached permissions, but it also causes a temporary increase in calls to the IdP and entitlement service as the caches warm up.
+
+### Availability trade-off
+
+The default is fail closed:
+
+```text
+IdP/entitlement lookup succeeds → use the result
+Lookup says inactive/no record → reject
+Lookup fails or times out → reject
+```
+
+Setting a `*_FAIL_OPEN` flag changes only the final case. It does not make a revoked result or a 404 entitlement record acceptable. A fail-open incident response should be time-limited, approved, monitored and reverted after the dependency recovers.
+
+---
+
+## 10. Failure behavior and troubleshooting
+
+The public error is intentionally less detailed than the internal decision path. This prevents callers from learning whether they failed because of a bad signature, an unknown client, a revoked token or missing entitlements.
+
+| Situation | HTTP result | Response behavior | First place to inspect |
+|---|---:|---|---|
+| Authorization header missing or not prefixed with `Bearer ` | 401 | `Missing bearer access token` | Client API wrapper and proxy header forwarding |
+| `OIDC_ISSUER` or `OIDC_AUDIENCE` missing | 401 | `OIDC validation is not configured` | Deployment configuration |
+| Malformed, expired, wrongly signed or wrongly targeted JWT | 401 | Generic `Invalid or expired access token` | IdP issuer, audience, clock, `kid`, JWKS reachability |
+| `azp`/`client_id` not allowed | 401 | Generic error after the guard catches it | `AUTH_ALLOWED_CLIENTS` and the token's verified client claim |
+| Introspection says inactive | 401 | Generic error | IdP session, user status, token revocation state |
+| Introspection times out or returns an error | 401 by default | Generic error | IdP health, DNS, TLS, credentials, timeout |
+| Entitlement service returns 404 | 401 | Generic error | Subject provisioning and entitlement record |
+| Entitlement service is unavailable | 401 by default | Generic error | Service health, network, token and timeout |
+| User has no recognised role or required human scope | 401 | Generic error | Role and organisational claims/entitlements |
+| Authenticated user lacks a permission | 403 | `Permission denied` or policy-specific error | Role-to-permission map and service policy |
+| Authenticated user needs step-up | 403 | `code: step_up_required` | `auth_time`, `acr` and `STEP_UP_*` configuration |
+
+The `try/catch` in `canActivate()` intentionally normalises failures thrown by `jwtVerify`, `assertAllowedClient`, `assertTokenActive`, `lookupEntitlements` and `toUserContext`. The first two checks—missing bearer header and missing basic OIDC configuration—happen before that `try/catch` and retain their more specific messages.
+
+### Troubleshooting without exposing credentials
+
+Safe diagnostics include:
+
+- issuer URL and audience, after confirming they are not secrets;
+- whether `AUTH_ALLOWED_CLIENTS` is present, without printing unrelated environment values;
+- the token's non-sensitive header `kid` and verified claim names, never the token itself;
+- introspection and entitlement endpoint status/latency;
+- cache TTL configuration;
+- the resulting HTTP status and correlation ID.
+
+Do not log the `Authorization` header, raw JWT, introspection client secret, entitlement token or refresh token. The API logger is configured to redact authorization and cookie headers, but application-level logs must follow the same rule.
+
+---
+
+## 11. Threat model and remaining limitations
+
+Token hardening reduces several common risks, but it does not make a bearer-token system risk-free.
+
+### A stolen access token is still a credential
+
+Anyone holding a valid bearer token can present it until it expires or the IdP marks it inactive. The controls reduce the useful lifetime and scope of a stolen token, but they do not identify the physical person holding it. The remaining protections are:
+
+- HTTPS and correct TLS termination;
+- short access-token lifetimes and refresh-token rotation at the IdP;
+- browser storage isolation and no token in URLs;
+- redaction in logs and traces;
+- revocation introspection for early termination;
+- least-privilege roles and ticket-level policy.
+
+### Revocation is bounded, not instantaneous
+
+With the default 30-second introspection cache, a token that was active when cached can remain accepted on that replica until the cache entry expires. The bank must choose the TTL based on its incident and account-disablement requirements.
+
+### Live entitlements do not replace resource authorisation
+
+The entitlement service supplies identity scope such as role, queue, branch, legal entity and country. It does not know every ticket decision. `PolicyService` must still check the loaded resource, and services must not trust a role in the browser UI as proof of access.
+
+### Fail-open flags weaken removal guarantees
+
+`AUTH_INTROSPECTION_FAIL_OPEN=true` can keep the application available during an IdP outage, but it also means the API may accept a token whose current active status cannot be verified. `ENTITLEMENT_FAIL_OPEN=true` can preserve old signed-token roles after the central service is unavailable. These flags should be treated as emergency controls, not normal production defaults.
+
+### Step-up depends on IdP claim quality
+
+The application compares `auth_time` and `acr`; it does not independently perform MFA. The identity provider must issue trustworthy claims and configure its `acr` values consistently. A string such as `mfa` has meaning only if the bank's IdP contract defines it as the required authentication strength.
+
+### Service identities are intentionally exempt from step-up
+
+Automated callers cannot re-authenticate interactively. Their safety boundary must therefore be narrow: dedicated client credentials, a specific allowed client ID, one service role, restricted network access and no accidental human roles. Adding a service role to `SERVICE_ROLES` is a security-sensitive code change.
+
+### CORS and UI checks are not authentication
+
+CORS reduces browser-origin abuse and the frontend can hide unavailable buttons, but neither is a permission boundary. A caller can send HTTP requests without the UI. The API guard and service-layer policy must reject the request independently.
+
+---
+
+## 12. Deployment and review checklist
+
+Before enabling a bank tenant or promoting a deployment, verify:
+
+- [ ] `OIDC_ISSUER` points to the intended production issuer, not a local or development realm.
+- [ ] `OIDC_AUDIENCE` exactly matches the API audience issued by the IdP.
+- [ ] `OIDC_JWKS_URI` is reachable from the API and supports the IdP's key rotation process.
+- [ ] `AUTH_ALLOWED_CLIENTS` contains only approved browser and machine client IDs.
+- [ ] Introspection is enabled when the bank requires disablement or revocation before JWT expiry.
+- [ ] Introspection credentials are dedicated, secret-managed and rotated.
+- [ ] `AUTH_INTROSPECTION_FAIL_OPEN` is not enabled by default.
+- [ ] Entitlement data contains a record for every human and service identity that should access the API.
+- [ ] Entitlement roles are restricted to the application's known role vocabulary.
+- [ ] `ENTITLEMENT_FAIL_OPEN` is not enabled when entitlement removal must take effect promptly.
+- [ ] `STEP_UP_MAX_AGE_SECONDS` and/or `STEP_UP_ACR_VALUES` is configured for sensitive operations.
+- [ ] The configured `acr` values have been tested with a real IdP-issued token.
+- [ ] Token and secret values are absent from logs, traces, error reports and support tickets.
+- [ ] Replica behavior and the maximum revocation/entitlement staleness window are documented.
+- [ ] Production startup passes `assertProductionSafety` and the restricted audit database-role check.
+- [ ] The authentication-hardening tests and production-safety tests pass in CI.
+
+The tests in [auth-hardening.spec.ts](../../apps/api/test/auth-hardening.spec.ts) cover algorithm confusion, allowed clients, revocation, fail-open behavior, entitlement overrides, missing entitlement records and step-up. They are unit-level checks of the hardening decisions; a deployment should also test the real issuer, JWKS endpoint, introspection credentials and entitlement network path.
+
+---
+
+## 13. Interview framing
 
 > I treat JWT verification as the baseline, not the finish line. On top of signature, issuer, audience and algorithm, I bind tokens to known clients, can check revocation through RFC 7662 introspection with a hashed, 30-second, fail-closed cache, and can pull live entitlements so role or queue removals apply within a minute. Sensitive actions require step-up (a recent or strong login), returned as a structured 403 the UI understands. And production refuses to boot with development identity settings or an audit-capable database account.
 

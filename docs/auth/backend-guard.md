@@ -64,6 +64,103 @@ Decoding only base64-decodes the payload; anyone can forge one. `jwtVerify` chec
 ### Why an explicit `algorithms` list
 Without it, a library might accept whatever `alg` the token header claims. The famous attacks are `alg: none` (no signature at all) and `alg: HS256` (an HMAC keyed with the *public* key, which an attacker knows). Listing only asymmetric algorithms removes both. Test: [auth-hardening.spec.ts#L29](../../apps/api/test/auth-hardening.spec.ts#L29).
 
+### What happens to the token after the header is read
+
+This is the part that is easiest to misunderstand. `AuthGuard` does not pass the raw token directly to the controller. It uses the token as proof, obtains a verified payload from `jose`, and converts selected claims into `request.user`.
+
+Start with the request:
+
+```http
+GET /v1/audit/events
+Authorization: Bearer HEADER.PAYLOAD.SIGNATURE
+```
+
+The guard performs the equivalent of:
+
+```ts
+const authorization = request.headers.authorization;
+const rawToken = authorization.slice(7); // removes "Bearer "
+
+const { payload } = await jwtVerify(rawToken, this.jwks, {
+  issuer: this.issuer,
+  audience: this.audience,
+  algorithms: ["RS256", "ES256", "PS256"],
+});
+
+assertAllowedClient(payload);
+await assertTokenActive(rawToken);
+
+const entitlementOverride = await lookupEntitlements(
+  typeof payload.sub === "string" ? payload.sub : "",
+);
+
+request.user = this.toUserContext(payload, entitlementOverride);
+return true;
+```
+
+`jwtVerify()` is both a decoder and a verifier. Conceptually, it reads:
+
+```text
+header.payload.signature
+```
+
+It decodes the header and payload, uses the header's `kid` to select a public key from JWKS, verifies the signature, and checks the issuer, audience, algorithm and time claims. Only after all of that succeeds does it return `payload`.
+
+For example, the verified payload may contain:
+
+```ts
+{
+  sub: "alice",
+  roles: ["auditor"],
+  queues: ["customer-support"],
+  branch: "BLR-01",
+  department: "operations",
+  legal_entity: "BANK-IN",
+  country: "IN"
+}
+```
+
+The guard then creates a different object:
+
+```ts
+request.user = {
+  subject: "alice",                 // payload.sub
+  roles: ["auditor"],               // known roles only
+  queues: ["customer-support"],
+  branch: "BLR-01",
+  department: "operations",
+  legalEntity: "BANK-IN",           // legal_entity renamed
+  country: "IN",
+  serviceIdentity: false
+};
+```
+
+The mapping rules are implemented in `toUserContext()` ([auth.guard.ts#L81-L139](../../apps/api/src/auth/auth.guard.ts#L81-L139)):
+
+| Token claim | `request.user` field | Later use |
+|---|---|---|
+| `sub` | `subject` | Actor ID in audit events |
+| `roles` or `realm_access.roles` | `roles` | Permission checks such as `audit:read` |
+| `branch` | `branch` | Branch scope |
+| `queues` | `queues` | Queue and audit-search scope |
+| `legal_entity` | `legalEntity` | Legal-entity scope |
+| `country` | `country` | Country scope |
+| `auth_time` | `authTime` | Step-up freshness |
+| `acr` | `acr` | Step-up strength |
+| `name`, `preferred_username`, `email` | Display fields | Display only, never permission |
+
+So the real transformation is:
+
+```text
+Raw Authorization header
+  → raw JWT string
+  → verified JWTPayload from jwtVerify()
+  → filtered/validated UserContext from toUserContext()
+  → request.user
+```
+
+If `jwtVerify()` fails, `request.user` is never created. If it succeeds but `toUserContext()` finds no recognised role or missing human scope, the guard still rejects the request with 401. Only after `return true` does NestJS invoke the controller.
+
 ---
 
 ## 4. `toUserContext`: from claims to a trusted shape

@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { PolicyService, type TicketPolicySubject } from '../auth/policy.service.js';
 import type { UserContext } from '../auth/user-context.js';
 import { PgService } from '../database/pg.service.js';
+import { RedisCacheService } from '../cache/redis-cache.service.js';
 import { LiveEventsService, type LiveTicket } from '../live/live-events.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
@@ -12,6 +13,9 @@ import { addBusinessDays } from './business-calendar.js';
 import type { UpsertBusinessHoursDto, AfcaDto, ClassifyComplaintDto, CommunicationBlockDto, UpsertRegulatoryProfileDto } from './compliance.dto.js';
 
 export const COMPLIANCE_ACTOR = 'system:regulatory-clock';
+const COMPLIANCE_CACHE_TTL_SECONDS = 30;
+const profilesCacheKey = (country: string) => `compliance:regulatory-profiles:${country}:v1`;
+const holidaysCacheKey = (country: string) => `compliance:holidays:${country}:v1`;
 const timeZone = () => process.env.BUSINESS_TIMEZONE ?? 'Australia/Sydney';
 
 /** Regulatory status: final-response breach beats missed acknowledgement beats at-risk; resolved tickets are judged on resolved_at. */
@@ -32,7 +36,7 @@ interface ProfileRow { profile_key: string; acknowledge_business_days: number; f
  */
 @Injectable()
 export class ComplianceService {
-  constructor(private readonly db: PgService, private readonly policy: PolicyService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly live: LiveEventsService, private readonly notifications: NotificationsService) {}
+  constructor(private readonly db: PgService, private readonly policy: PolicyService, private readonly audit: AuditService, private readonly outbox: OutboxService, private readonly live: LiveEventsService, private readonly notifications: NotificationsService, private readonly cache: RedisCacheService) {}
 
   /** At ticket creation: apply the category's regulatory profile and communication-block default. */
   async applyAtCreation(client: PoolClient, ticket: { id: string; category: string; country: string; createdAt: Date }, correlationId: string, actorId: string): Promise<void> {
@@ -149,8 +153,10 @@ export class ComplianceService {
   async listProfiles(user: UserContext): Promise<unknown[]> {
     // Read-only and non-sensitive (labels and day counts): case workers need it to pick a profile when marking a complaint.
     if (!this.policy.has(user, 'configuration:write') && !this.policy.has(user, 'ticket:update')) throw new ForbiddenException('Permission denied');
-    const result = await this.db.query<{ profile_key: string; label: string; jurisdiction: string; acknowledge_business_days: number; final_response_calendar_days: number; at_risk_days: number; active: boolean }>('SELECT profile_key,label,jurisdiction,acknowledge_business_days,final_response_calendar_days,at_risk_days,active FROM regulatory_profiles WHERE jurisdiction=$1 ORDER BY profile_key', [user.country]);
-    return result.rows.map((r) => ({ profileKey: r.profile_key, label: r.label, jurisdiction: r.jurisdiction, acknowledgeBusinessDays: r.acknowledge_business_days, finalResponseCalendarDays: r.final_response_calendar_days, atRiskDays: r.at_risk_days, active: r.active }));
+    return this.cache.getOrSetJson(profilesCacheKey(user.country), COMPLIANCE_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ profile_key: string; label: string; jurisdiction: string; acknowledge_business_days: number; final_response_calendar_days: number; at_risk_days: number; active: boolean }>('SELECT profile_key,label,jurisdiction,acknowledge_business_days,final_response_calendar_days,at_risk_days,active FROM regulatory_profiles WHERE jurisdiction=$1 ORDER BY profile_key', [user.country]);
+      return result.rows.map((r) => ({ profileKey: r.profile_key, label: r.label, jurisdiction: r.jurisdiction, acknowledgeBusinessDays: r.acknowledge_business_days, finalResponseCalendarDays: r.final_response_calendar_days, atRiskDays: r.at_risk_days, active: r.active }));
+    });
   }
 
   async upsertProfile(user: UserContext, profileKey: string, dto: UpsertRegulatoryProfileDto, correlationId: string): Promise<unknown> {
@@ -168,6 +174,9 @@ export class ComplianceService {
       await this.audit.write(client, { actorId: user.subject, action: 'configuration.regulatory_profile_updated', targetType: 'regulatory_profile', targetId: profileKey, correlationId, outcome: 'success', metadata: { ...data, previous } });
       await this.outbox.enqueue(client, { eventType: 'configuration.regulatory_profile_changed', aggregateType: 'regulatory_profile', aggregateId: profileKey, correlationId, payload: data });
       return { ...data, label: dto.label };
+    }).then(async (result) => {
+      await this.cache.delete(profilesCacheKey(dto.jurisdiction));
+      return result;
     });
   }
 
@@ -192,8 +201,10 @@ export class ComplianceService {
 
   async listHolidays(user: UserContext): Promise<unknown[]> {
     this.policy.assertPermission(user, 'configuration:write');
-    const result = await this.db.query<{ holiday_date: string; name: string }>("SELECT to_char(holiday_date,'YYYY-MM-DD') AS holiday_date,name FROM business_holidays WHERE country=$1 ORDER BY holiday_date", [user.country]);
-    return result.rows.map((r) => ({ date: r.holiday_date, name: r.name }));
+    return this.cache.getOrSetJson(holidaysCacheKey(user.country), COMPLIANCE_CACHE_TTL_SECONDS, async () => {
+      const result = await this.db.query<{ holiday_date: string; name: string }>("SELECT to_char(holiday_date,'YYYY-MM-DD') AS holiday_date,name FROM business_holidays WHERE country=$1 ORDER BY holiday_date", [user.country]);
+      return result.rows.map((r) => ({ date: r.holiday_date, name: r.name }));
+    });
   }
 
   async upsertHoliday(user: UserContext, date: string, name: string, correlationId: string): Promise<unknown> {
@@ -204,6 +215,9 @@ export class ComplianceService {
       await client.query(`INSERT INTO business_holidays (country,holiday_date,name,updated_by) VALUES ($1,$2,$3,$4) ON CONFLICT (country,holiday_date) DO UPDATE SET name=EXCLUDED.name, updated_by=EXCLUDED.updated_by, updated_at=now()`, [user.country, date, name, user.subject]);
       await this.audit.write(client, { actorId: user.subject, action: 'configuration.holiday_updated', targetType: 'holiday', targetId: `${user.country}:${date}`, correlationId, outcome: 'success', metadata: { previous, date, name } });
       return { country: user.country, date, name };
+    }).then(async (result) => {
+      await this.cache.delete(holidaysCacheKey(user.country));
+      return result;
     });
   }
 
