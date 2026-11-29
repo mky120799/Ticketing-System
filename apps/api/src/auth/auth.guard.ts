@@ -82,7 +82,7 @@ export class AuthGuard implements CanActivate {
     payload: JWTPayload,
     override: EntitlementOverride | null,
   ): UserContext {
-    if (typeof payload.sub !== "string")
+    if (typeof payload.sub !== "string" || !payload.sub)
       throw new UnauthorizedException("Token subject is missing");
     const roleClaims =
       override?.roles ??
@@ -109,7 +109,9 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException(
         "Required authorization claims are missing",
       );
-    const serviceIdentity = roles.some((role) => SERVICE_ROLES.includes(role));
+    // A token carrying both a human role and a service role must still satisfy human scope and step-up checks.
+    const serviceIdentity =
+      roles.length > 0 && roles.every((role) => SERVICE_ROLES.includes(role));
     if (
       !serviceIdentity &&
       (!branch || !department || !legalEntity || !country)

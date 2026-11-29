@@ -12,6 +12,7 @@ import {
 } from "./audit/request-context.js";
 import { assertProductionSafety } from "./production-safety.js";
 import { AppModule } from "./app.module.js";
+import { RedisRateLimitStore } from "./rate-limit/redis-rate-limit.store.js";
 
 async function bootstrap(): Promise<void> {
   assertProductionSafety();
@@ -34,6 +35,7 @@ async function bootstrap(): Promise<void> {
   await app.register(rateLimit, {
     max: Number(process.env.RATE_LIMIT_PER_MINUTE ?? 600),
     timeWindow: "1 minute",
+    ...(process.env.REDIS_URL ? { store: RedisRateLimitStore, skipOnError: true } : {}),
     allowList: (request) =>
       request.url.startsWith("/v1/health") ||
       request.url.startsWith("/v1/metrics") ||

@@ -59,7 +59,7 @@ Keycloak runs at `http://localhost:8080`. The development realm has `local-branc
 - Supervisor/administrator SLA reconciliation is idempotent, scope-limited, and emits minimized overdue-state events for future workflow escalation.
 - Auditors can retrieve scoped ticket audit reports with event hashes and no customer-content payloads.
 - Audited report exports are available to auditors and preserve the same masked/minimized event payload.
-- Redis is an optional, fail-open cache for safe active communication-template metadata; PostgreSQL remains authoritative and template writes invalidate the cache.
+- Redis is an optional, fail-open cache for short-lived configuration and compliance read models; PostgreSQL remains authoritative and successful writes invalidate the affected keys.
 - Queue and category choices are configuration-backed and filtered by the caller's authorization claims.
 - The React staff console (Mantine design system, TanStack Query and Table, React Router) has a URL for every screen: a sortable, filterable ticket queue, a full case screen with tabs (activity, communications, attachments, related, compliance, retention, audit trail), a charted dashboard, the auditor console, and administration split by area. Buttons follow the user's role, but the API is the only authority. See `docs/project/implementation-log.md` entry 29.
 - Authorized users see ticket changes live over an SSE stream fed by transactional `pg_notify`; events are policy-filtered per subscriber and carry no customer data (see `docs/project/implementation-log.md`).

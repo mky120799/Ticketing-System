@@ -32,7 +32,7 @@ oidcPortal:
 
 # Secrets are NEVER created from values by this chart. Create a Secret (Vault/External Secrets/Sealed Secrets) with
 # these keys and name it here:
-#   DATABASE_URL (required), REDIS_URL, METRICS_TOKEN, OBJECT_STORAGE_ACCESS_KEY_ID, OBJECT_STORAGE_SECRET_ACCESS_KEY,
+#   DATABASE_URL (required), REDIS_URL, REDIS_KEY_PREFIX, METRICS_TOKEN, OBJECT_STORAGE_ACCESS_KEY_ID, OBJECT_STORAGE_SECRET_ACCESS_KEY,
 #   SMTP_USER, SMTP_PASSWORD, IMAP_USER, IMAP_PASSWORD, EMAIL_REFERENCE_SECRET, UPLOAD_LINK_SECRET, CRM_CONTACT_TOKEN, SMS_GATEWAY_TOKEN,
 #   MIGRATION_DATABASE_URL (schema owner, used only by the migration job), AUTH_INTROSPECTION_CLIENT_ID, AUTH_INTROSPECTION_CLIENT_SECRET,
 #   ENTITLEMENT_TOKEN, AUDIT_ANCHOR_SIGNING_PRIVATE_KEY
@@ -59,6 +59,11 @@ config:
     entitlementUrl: ""                 # optional central entitlement service
     stepUpMaxAgeSeconds: 900           # login must be this recent for reveals, approvals, exports, subject access, holds (0 = off)
     stepUpAcrValues: ""
+  redis:
+    keyPrefix: bank-case:production
+    rateLimitKeyPrefix: bank-case:production:rate-limit
+    connectTimeoutMs: 1000
+    retryDelayMs: 5000
   audit:
     requireRestrictedDbRole: true      # refuse to start if the DB account could alter the audit trail (see infra/postgres/roles.sql)
     streamEnabled: false               # publish every audit event to the bus for the SIEM

@@ -4,6 +4,7 @@ import { PgService } from '../database/pg.service.js';
 import { DatabaseGuardService } from '../database/database-guard.service.js';
 import { AuditIntegrityService } from '../audit/audit-integrity.service.js';
 import { LiveEventsService } from '../live/live-events.service.js';
+import { RedisCacheService } from '../cache/redis-cache.service.js';
 
 /**
  * Prometheus metrics. Labels are deliberately low-cardinality (route pattern, never raw URLs or IDs) and carry
@@ -15,7 +16,7 @@ export class MetricsService {
   readonly httpRequests = new Counter({ name: 'http_requests_total', help: 'HTTP requests', labelNames: ['method', 'route', 'status'] as const, registers: [this.registry] });
   readonly httpDuration = new Histogram({ name: 'http_request_duration_seconds', help: 'HTTP request duration', labelNames: ['method', 'route'] as const, buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5], registers: [this.registry] });
 
-  constructor(private readonly db: PgService, private readonly live: LiveEventsService, private readonly integrity: AuditIntegrityService, private readonly dbGuard: DatabaseGuardService) {
+  constructor(private readonly db: PgService, private readonly live: LiveEventsService, private readonly integrity: AuditIntegrityService, private readonly dbGuard: DatabaseGuardService, private readonly cache: RedisCacheService) {
     collectDefaultMetrics({ register: this.registry });
     new Gauge({ name: 'outbox_events', help: 'Integration outbox rows by status', labelNames: ['status'] as const, registers: [this.registry] });
     this.outboxGauge = this.registry.getSingleMetric('outbox_events') as Gauge<string>;
@@ -34,8 +35,16 @@ export class MetricsService {
     this.scanPending = this.registry.getSingleMetric('attachments_pending_scan') as Gauge<string>; this.scanAge = this.registry.getSingleMetric('attachments_oldest_pending_scan_seconds') as Gauge<string>;
     new Gauge({ name: 'tickets_open', help: 'Open tickets by SLA status', labelNames: ['sla_status'] as const, registers: [this.registry] });
     this.ticketGauge = this.registry.getSingleMetric('tickets_open') as Gauge<string>;
+    new Gauge({ name: 'redis_cache_configured', help: '1 when Redis cache is configured', registers: [this.registry] });
+    new Gauge({ name: 'redis_cache_ready', help: '1 when the Redis cache connection is ready', registers: [this.registry] });
+    new Gauge({ name: 'redis_cache_disabled', help: '1 when the Redis cache is temporarily disabled after an error', registers: [this.registry] });
+    new Gauge({ name: 'redis_cache_operations', help: 'Redis cache operations by outcome', labelNames: ['operation'] as const, registers: [this.registry] });
+    this.redisConfigured = this.registry.getSingleMetric('redis_cache_configured') as Gauge<string>;
+    this.redisReady = this.registry.getSingleMetric('redis_cache_ready') as Gauge<string>;
+    this.redisDisabled = this.registry.getSingleMetric('redis_cache_disabled') as Gauge<string>;
+    this.redisOperations = this.registry.getSingleMetric('redis_cache_operations') as Gauge<string>;
   }
-  private scanPending: Gauge<string>; private scanAge: Gauge<string>; private commsGauge: Gauge<string>; private roleSafe: Gauge<string>; private auditValid: Gauge<string>; private auditSeq: Gauge<string>; private auditAt: Gauge<string>; private outboxGauge: Gauge<string>; private streamGauge: Gauge<string>; private ticketGauge: Gauge<string>;
+  private scanPending: Gauge<string>; private scanAge: Gauge<string>; private commsGauge: Gauge<string>; private roleSafe: Gauge<string>; private auditValid: Gauge<string>; private auditSeq: Gauge<string>; private auditAt: Gauge<string>; private outboxGauge: Gauge<string>; private streamGauge: Gauge<string>; private ticketGauge: Gauge<string>; private redisConfigured: Gauge<string>; private redisReady: Gauge<string>; private redisDisabled: Gauge<string>; private redisOperations: Gauge<string>;
 
   async render(): Promise<string> {
     const outbox = await this.db.query<{ status: string; count: string }>('SELECT status, count(*)::text AS count FROM integration_outbox GROUP BY status');
@@ -51,6 +60,16 @@ export class MetricsService {
     if (this.dbGuard.report) this.roleSafe.set(this.dbGuard.report.safe ? 1 : 0);
     const audit = (await this.integrity.latest()).verification;
     if (audit) { this.auditValid.set(audit.status === 'valid' ? 1 : 0); this.auditSeq.set(audit.verifiedThroughSequence); this.auditAt.set(Math.floor(new Date(audit.verifiedAt).getTime() / 1000)); }
+    const redis = this.cache.getStats();
+    this.redisConfigured.set(redis.configured ? 1 : 0);
+    this.redisReady.set(redis.ready ? 1 : 0);
+    this.redisDisabled.set(redis.disabled ? 1 : 0);
+    this.redisOperations.reset();
+    this.redisOperations.set({ operation: 'hits' }, redis.hits);
+    this.redisOperations.set({ operation: 'misses' }, redis.misses);
+    this.redisOperations.set({ operation: 'errors' }, redis.errors);
+    this.redisOperations.set({ operation: 'writes' }, redis.writes);
+    this.redisOperations.set({ operation: 'deletes' }, redis.deletes);
     return this.registry.metrics();
   }
 }

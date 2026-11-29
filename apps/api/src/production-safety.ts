@@ -36,6 +36,15 @@ export function assertProductionSafety(
     problems.push(
       "AUTH_ALLOWED_CLIENTS is not set (tokens issued to any application would be accepted)",
     );
+  for (const name of [
+    "AUTH_INTROSPECTION_CACHE_SECONDS",
+    "ENTITLEMENT_CACHE_SECONDS",
+    "STEP_UP_MAX_AGE_SECONDS",
+  ]) {
+    const value = env[name];
+    if (value !== undefined && (!/^\d+$/.test(value) || Number(value) > 86_400))
+      problems.push(`${name} must be an integer from 0 to 86400`);
+  }
   if (env.AUDIT_REQUIRE_RESTRICTED_DB_ROLE !== "true")
     problems.push(
       "AUDIT_REQUIRE_RESTRICTED_DB_ROLE is not true (the application could be running as an account that can alter the audit trail)",

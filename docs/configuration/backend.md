@@ -64,9 +64,9 @@ If an administrator deactivated a queue five minutes ago, a user with an old dro
 
 [UpsertCategoryDto](../../apps/api/src/configuration/configuration.dto.ts#L10-L23): `defaultQueue`, `active`, `regulatoryProfile` (makes tickets complaints), `blockCustomerCommunication` (fraud), `resolutionNoticeEnabled` (default true), `workflowKey` (default `standard`), `retentionYears` (1-99, default 7). One row controls routing, compliance, communications, workflow and retention for a case type.
 
-## 5. Caching templates
+## 5. Caching configuration read models
 
-[communicationTemplates, L48-L56](../../apps/api/src/configuration/configuration.service.ts#L48-L56) reads `configuration:communication-templates:v1` from Redis, falls back to PostgreSQL, and caches for 30 s; `upsertCommunicationTemplate` deletes the key **after** the transaction commits ([L132-L135](../../apps/api/src/configuration/configuration.service.ts#L132-L135)). The `:v1` suffix lets a format change use a new key. Redis down means a cache miss, never an error. See [Cache](../cache/README.md).
+Queues, categories, SLA policies and active communication-template metadata use Redis-backed 30-second read-through caches and fall back to PostgreSQL. Queue/category keys include legal entity and country; the returned broad lists are filtered by the caller's queues. Successful writes delete the affected keys after the transaction commits, including both the previous and new scope when a queue or category moves. The `:v1` suffix lets a format change use a new key. Redis down means a cache miss, never an error. See [Cache](../cache/README.md).
 
 ## 6. Template upsert keeps wording if omitted
 

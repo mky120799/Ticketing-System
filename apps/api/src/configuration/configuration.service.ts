@@ -15,6 +15,12 @@ const COMMUNICATION_TEMPLATES_CACHE_KEY = 'configuration:communication-templates
 const SLA_POLICIES_CACHE_KEY = 'configuration:sla-policies:v1';
 const queuesCacheKey = (legalEntity: string, country: string) => `configuration:queues:${legalEntity}:${country}:v1`;
 const categoriesCacheKey = (legalEntity: string, country: string) => `configuration:categories:${legalEntity}:${country}:v1`;
+type ConfigurationScope = { legal_entity: string; country: string };
+
+const scopeKey = (scope: ConfigurationScope, prefix: 'queues' | 'categories') =>
+  prefix === 'queues'
+    ? queuesCacheKey(scope.legal_entity, scope.country)
+    : categoriesCacheKey(scope.legal_entity, scope.country);
 
 @Injectable()
 export class CaseConfigurationService {
@@ -69,8 +75,11 @@ export class CaseConfigurationService {
     this.policy.assertPermission(user, 'configuration:write');
     this.assertKey(queueKey, 80);
     this.assertScope(user, dto.legalEntity, dto.country);
+    let previousScope: ConfigurationScope | undefined;
     return this.db.transaction(async (client) => {
       const previous = await this.audit.previous(client, 'case_queues', 'queue_key=$1', [queueKey]);
+      const existing = await client.query<ConfigurationScope>('SELECT legal_entity,country FROM case_queues WHERE queue_key=$1', [queueKey]);
+      previousScope = existing.rows[0];
       const result = await client.query<{ queue_key: string; department: string; legal_entity: string; country: string; active: boolean }>(`INSERT INTO case_queues (queue_key,department,legal_entity,country,active,updated_by)
         VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT (queue_key) DO UPDATE SET department=EXCLUDED.department, legal_entity=EXCLUDED.legal_entity, country=EXCLUDED.country, active=EXCLUDED.active, updated_by=EXCLUDED.updated_by, updated_at=now()
@@ -80,10 +89,11 @@ export class CaseConfigurationService {
       const row = result.rows[0];
       return { queue: row.queue_key, department: row.department, legalEntity: row.legal_entity, country: row.country, active: row.active };
     }).then(async (result) => {
-      await Promise.all([
-        this.cache.delete(queuesCacheKey(dto.legalEntity, dto.country)),
-        this.cache.delete(categoriesCacheKey(dto.legalEntity, dto.country)),
-      ]);
+      const scopes = [previousScope, { legal_entity: dto.legalEntity, country: dto.country }].filter(
+        (scope): scope is ConfigurationScope => scope !== undefined,
+      );
+      await Promise.all([...new Set(scopes.map((scope) => scopeKey(scope, 'queues')))].map((key) => this.cache.delete(key)));
+      await Promise.all([...new Set(scopes.map((scope) => scopeKey(scope, 'categories')))].map((key) => this.cache.delete(key)));
       return result;
     });
   }
@@ -91,13 +101,16 @@ export class CaseConfigurationService {
   async upsertCategory(user: UserContext, categoryKey: string, dto: UpsertCategoryDto, correlationId: string): Promise<unknown> {
     this.policy.assertPermission(user, 'configuration:write');
     this.assertKey(categoryKey, 80);
-    let scope: { legal_entity: string; country: string } | undefined;
+    let previousScope: ConfigurationScope | undefined;
+    let newScope: ConfigurationScope | undefined;
     return this.db.transaction(async (client) => {
       const previous = await this.audit.previous(client, 'ticket_categories', 'category_key=$1', [categoryKey]);
+      const existing = await client.query<{ legal_entity: string; country: string }>(`SELECT q.legal_entity,q.country FROM ticket_categories c JOIN case_queues q ON q.queue_key=c.default_queue WHERE c.category_key=$1`, [categoryKey]);
+      previousScope = existing.rows[0];
       const queue = await client.query<{ legal_entity: string; country: string }>('SELECT legal_entity,country FROM case_queues WHERE queue_key=$1', [dto.defaultQueue]);
       if (!queue.rows[0]) throw new ConflictException('Default queue does not exist');
-      scope = queue.rows[0];
-      this.assertScope(user, scope.legal_entity, scope.country);
+      newScope = queue.rows[0];
+      this.assertScope(user, newScope.legal_entity, newScope.country);
       if (dto.regulatoryProfile) {
         const profile = await client.query('SELECT 1 FROM regulatory_profiles WHERE profile_key=$1 AND active=true AND jurisdiction=$2', [dto.regulatoryProfile, user.country]);
         if (!profile.rowCount) throw new ConflictException('Regulatory profile does not exist, is inactive, or belongs to another jurisdiction');
@@ -115,7 +128,10 @@ export class CaseConfigurationService {
       const row = result.rows[0];
       return { category: row.category_key, defaultQueue: row.default_queue, active: row.active };
     }).then(async (result) => {
-      if (scope) await this.cache.delete(categoriesCacheKey(scope.legal_entity, scope.country));
+      const scopes = [previousScope, newScope].filter(
+        (scope): scope is ConfigurationScope => scope !== undefined,
+      );
+      await Promise.all([...new Set(scopes.map((scope) => scopeKey(scope, 'categories')))].map((key) => this.cache.delete(key)));
       return result;
     });
   }

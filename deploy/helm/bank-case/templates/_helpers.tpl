@@ -39,6 +39,10 @@ securityContext:
 - { name: BUSINESS_TIMEZONE, value: {{ .Values.config.businessTimezone | quote }} }
 - { name: TRUST_PROXY, value: {{ .Values.config.trustProxy | quote }} }
 - { name: RATE_LIMIT_PER_MINUTE, value: {{ .Values.config.rateLimitPerMinute | quote }} }
+- { name: REDIS_KEY_PREFIX, value: {{ .Values.config.redis.keyPrefix | quote }} }
+- { name: REDIS_RATE_LIMIT_KEY_PREFIX, value: {{ .Values.config.redis.rateLimitKeyPrefix | quote }} }
+- { name: REDIS_CONNECT_TIMEOUT_MS, value: {{ .Values.config.redis.connectTimeoutMs | quote }} }
+- { name: REDIS_RETRY_DELAY_MS, value: {{ .Values.config.redis.retryDelayMs | quote }} }
 - { name: CORS_ORIGIN, value: {{ .Values.config.corsOrigin | quote }} }
 - { name: OUTBOX_DISPATCHER_ENABLED, value: {{ .Values.config.outbox.dispatcherEnabled | quote }} }
 - { name: OUTBOX_PUBLISHER, value: {{ .Values.config.outbox.publisher | quote }} }

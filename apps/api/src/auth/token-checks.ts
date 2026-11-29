@@ -35,14 +35,16 @@ class TtlCache {
   get<T>(key: string): T | undefined {
     const hit = this.entries.get(key);
     if (!hit) return undefined;
-    if (hit.expires < Date.now()) {
+    if (hit.expires <= Date.now()) {
       this.entries.delete(key);
       return undefined;
     }
     return hit.value as T;
   }
   set(key: string, value: unknown, ttlSeconds: number): void {
-    if (this.entries.size >= this.maxEntries)
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 0)
+      throw new RangeError("TTL must be a non-negative integer");
+    if (!this.entries.has(key) && this.entries.size >= this.maxEntries)
       this.entries.delete(this.entries.keys().next().value as string);
     this.entries.set(key, { value, expires: Date.now() + ttlSeconds * 1000 });
   }
@@ -58,6 +60,7 @@ const introspectionCache = new TtlCache();
 export async function assertTokenActive(token: string): Promise<void> {
   const url = process.env.AUTH_INTROSPECTION_URL;
   if (!url) return;
+  const cacheSeconds = Number(process.env.AUTH_INTROSPECTION_CACHE_SECONDS ?? 30);
   const key = createHash("sha256").update(token).digest("hex");
   const cached = introspectionCache.get<boolean>(key);
   if (cached !== undefined) {
@@ -84,7 +87,7 @@ export async function assertTokenActive(token: string): Promise<void> {
     introspectionCache.set(
       key,
       active,
-      Number(process.env.AUTH_INTROSPECTION_CACHE_SECONDS ?? 30),
+      cacheSeconds,
     );
     if (!active) throw new UnauthorizedException("Token has been revoked");
   } catch (error) {
@@ -113,6 +116,7 @@ export async function lookupEntitlements(
 ): Promise<EntitlementOverride | null> {
   const url = process.env.ENTITLEMENT_URL;
   if (!url) return null;
+  const cacheSeconds = Number(process.env.ENTITLEMENT_CACHE_SECONDS ?? 60);
   const cached = entitlementCache.get<EntitlementOverride>(subject);
   if (cached) return cached;
   try {
@@ -135,7 +139,7 @@ export async function lookupEntitlements(
     entitlementCache.set(
       subject,
       value,
-      Number(process.env.ENTITLEMENT_CACHE_SECONDS ?? 60),
+      cacheSeconds,
     );
     return value;
   } catch (error) {
@@ -154,15 +158,17 @@ export function assertStepUp(user: UserContext, action: string): void {
   if (user.serviceIdentity) return;
   const maxAge = Number(process.env.STEP_UP_MAX_AGE_SECONDS ?? 0);
   const acrValues = list(process.env.STEP_UP_ACR_VALUES);
-  if (!maxAge && !acrValues.length) return;
+  const validMaxAge = Number.isFinite(maxAge) && maxAge >= 0 ? maxAge : -1;
+  if (!validMaxAge && !acrValues.length) return;
   const strongEnough =
     acrValues.length > 0 &&
     user.acr !== undefined &&
     acrValues.includes(user.acr);
   const recentEnough =
-    maxAge > 0 &&
+    validMaxAge > 0 &&
     user.authTime !== undefined &&
-    Date.now() / 1000 - user.authTime <= maxAge;
+    Date.now() / 1000 - user.authTime >= 0 &&
+    Date.now() / 1000 - user.authTime <= validMaxAge;
   if (!strongEnough && !recentEnough)
     throw new ForbiddenException({
       statusCode: 403,

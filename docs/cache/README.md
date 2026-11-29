@@ -11,7 +11,8 @@
 |---|---|
 | [cache/redis-cache.service.ts](../../apps/api/src/cache/redis-cache.service.ts) | `getJson`, `setJson` (TTL required), `delete`, lazy connect, disable on error |
 | [cache/cache.module.ts](../../apps/api/src/cache/cache.module.ts) | `@Global` |
-| [configuration/configuration.service.ts#L48-L56](../../apps/api/src/configuration/configuration.service.ts#L48-L56) | The one current user: active communication templates (30 s) |
+| [configuration/configuration.service.ts](../../apps/api/src/configuration/configuration.service.ts) | Queues, categories, SLA policies and active communication-template metadata (30 s) |
+| [compliance/compliance.service.ts](../../apps/api/src/compliance/compliance.service.ts) | Regulatory profiles and business holidays by country (30 s) |
 | [test/redis-cache.service.spec.ts](../../apps/api/test/redis-cache.service.spec.ts) | Fails open when not configured |
 
 ## How it works
@@ -38,15 +39,17 @@ private async ready() { if (!this.client || this.disabled) return false; if (thi
 | TTL is a required argument | Nothing lives forever; staleness is bounded |
 | `onModuleDestroy` → `quit()` | Clean shutdown |
 
-### Current use: template list
+### Current use: configuration and compliance read models
 
 ```ts
-const cached = await this.cache.getJson('configuration:communication-templates:v1'); if (cached) return cached;
-const templates = ...SELECT active templates...; await this.cache.setJson(KEY, templates, 30); return templates;
+const templates = await this.cache.getOrSetJson(
+  'configuration:communication-templates:v1', 30,
+  () => loadActiveTemplatesFromPostgres(),
+);
 // on admin save (after commit): await this.cache.delete(KEY);
 ```
 
-It is non-sensitive data, the same for every staff member in the deployment, so there are no per-user keys to get wrong. It is invalidated **after** commit, so a reader can't re-cache the old value from an uncommitted state.
+The cached values are non-sensitive configuration metadata. Scoped values include the legal entity/country in their application key, and the service filters queues and categories by the caller's queues after reading the cached broader list. Mutations still re-validate against PostgreSQL. Invalidations happen **after** commit; a short race can still reintroduce an old read, so the 30-second TTL is part of the freshness contract rather than a strict consistency guarantee.
 
 ## Rules for adding cache entries
 
@@ -66,10 +69,10 @@ It is non-sensitive data, the same for every staff member in the deployment, so 
 
 ## Interview answer
 
-> Redis is optional and non-authoritative. The wrapper connects lazily, requires a TTL on every write, and on any error disables itself so reads become misses and writes no-ops, so the request falls back to PostgreSQL. Today it caches the active template list for 30 seconds and is cleared after an admin save commits. If I cached scoped data, the key would include every authorization dimension, and mutations would still re-validate against the database.
+> Redis is optional and non-authoritative. The wrapper connects lazily, prefixes keys with the deployment namespace, requires a non-negative integer TTL on every write, and temporarily backs off after connection errors so reads become misses and writes become no-ops while PostgreSQL remains available. It caches only short-lived configuration/compliance read models. If a result depends on scope, the application key includes the relevant legal entity/country and the service applies the caller's queue filter after the cache read.
 
 ## Q&A
 
-**Why fail-open?** A cache outage should cost performance, never correctness or availability. **Why not cache ticket lists?** They're per-user and scope-dependent, change often, and are already fast with the paging index. The risk of a wrong key outweighs the gain. **What's the risk of `disabled` staying true?** Redis recovering isn't noticed until restart; a periodic re-probe would fix that.
+**Why fail-open?** A cache outage should cost performance, never correctness or availability. **Why not cache ticket lists?** They're per-user and scope-dependent, change often, and are already fast with the paging index. The risk of a wrong key outweighs the gain. **What happens after a Redis error?** The process backs off briefly, exposes cache state and operation counts through metrics, and retries later without making Redis a readiness dependency.
 
 Related: [Configuration](../configuration/backend.md#5-caching-templates) · [Frontend data fetching](../frontend-architecture/data-fetching.md)
