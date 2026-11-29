@@ -78,7 +78,7 @@ export class CaseConfigurationService {
     let previousScope: ConfigurationScope | undefined;
     return this.db.transaction(async (client) => {
       const previous = await this.audit.previous(client, 'case_queues', 'queue_key=$1', [queueKey]);
-      const existing = await client.query<ConfigurationScope>('SELECT legal_entity,country FROM case_queues WHERE queue_key=$1', [queueKey]);
+      const existing = await client.query<ConfigurationScope>('SELECT q.legal_entity,q.country FROM case_queues q WHERE q.queue_key=$1', [queueKey]);
       previousScope = existing.rows[0];
       const result = await client.query<{ queue_key: string; department: string; legal_entity: string; country: string; active: boolean }>(`INSERT INTO case_queues (queue_key,department,legal_entity,country,active,updated_by)
         VALUES ($1,$2,$3,$4,$5,$6)

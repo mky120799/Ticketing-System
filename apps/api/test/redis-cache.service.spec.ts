@@ -70,6 +70,8 @@ describe('Configuration & Compliance Redis caching', () => {
     const txClient = {
       query: jest.fn(async (sql: string) => {
         if (sql.includes('INSERT INTO case_queues')) return { rows: [{ queue_key: 'payments', department: 'ops', legal_entity: 'BANK-AU', country: 'AU', active: true }] };
+        if (sql.includes('SELECT q.legal_entity,q.country FROM case_queues q')) return { rows: [{ legal_entity: 'BANK-OLD', country: 'NZ' }] };
+        if (sql.includes('SELECT q.legal_entity,q.country FROM ticket_categories')) return { rows: [{ legal_entity: 'BANK-OLD', country: 'NZ' }] };
         if (sql.includes('SELECT legal_entity,country FROM case_queues')) return { rows: [{ legal_entity: 'BANK-AU', country: 'AU' }] };
         if (sql.includes('INSERT INTO ticket_categories')) return { rows: [{ category_key: 'wire', default_queue: 'payments', active: true }] };
         if (sql.includes('INSERT INTO sla_policies')) return { rows: [{ policy_key: 'standard', priority: 'high', first_response_minutes: 30, resolution_minutes: 240, active: true }] };
@@ -92,14 +94,20 @@ describe('Configuration & Compliance Redis caching', () => {
     await expect(cfg.listSlaPolicies(userPayments)).resolves.toHaveLength(1);
     expect(dbQuery).toHaveBeenCalledTimes(3);
 
+    store.set('configuration:queues:BANK-OLD:NZ:v1', []);
+    store.set('configuration:categories:BANK-OLD:NZ:v1', []);
     await cfg.upsertQueue(userPayments, 'payments', { department: 'ops', legalEntity: 'BANK-AU', country: 'AU', active: true }, 'corr-1');
     expect(store.has('configuration:queues:BANK-AU:AU:v1')).toBe(false);
     expect(store.has('configuration:categories:BANK-AU:AU:v1')).toBe(false);
+    expect(store.has('configuration:queues:BANK-OLD:NZ:v1')).toBe(false);
+    expect(store.has('configuration:categories:BANK-OLD:NZ:v1')).toBe(false);
 
     await cfg.categories(userPayments);
     expect(store.has('configuration:categories:BANK-AU:AU:v1')).toBe(true);
+    store.set('configuration:categories:BANK-OLD:NZ:v1', []);
     await cfg.upsertCategory(userPayments, 'wire', { defaultQueue: 'payments', active: true } as never, 'corr-2');
     expect(store.has('configuration:categories:BANK-AU:AU:v1')).toBe(false);
+    expect(store.has('configuration:categories:BANK-OLD:NZ:v1')).toBe(false);
 
     await cfg.upsertSlaPolicy(userPayments, 'standard', 'high', { firstResponseMinutes: 30, resolutionMinutes: 240, active: true }, 'corr-3');
     expect(store.has('configuration:sla-policies:v1')).toBe(false);
